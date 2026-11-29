@@ -1,4 +1,6 @@
 #![allow(non_snake_case)]
+#![allow(clippy::unwrap_used)]
+#![allow(clippy::expect_used)]
 
 use std::ffi::OsString;
 
@@ -14,7 +16,7 @@ use super::*;
 #[case::tunable_trim(&[("GLIBC_TUNABLES", "glibc.malloc.arena_max=2:glibc.malloc.trim_threshold=1")], true)]
 #[case::tunable_other(&[("GLIBC_TUNABLES", "glibc.malloc.arena_max=2")], false)]
 #[case::arena_only(&[("MALLOC_ARENA_MAX", "2")], false)]
-fn set_by_environment__an_operators_threshold_wins(
+fn set_by_environment____operator_set_threshold____operator_wins(
     #[case] vars: &[(&str, &str)],
     #[case] expected: bool,
 ) {
@@ -27,7 +29,7 @@ fn set_by_environment__an_operators_threshold_wins(
 }
 
 #[test]
-fn keep_freed_memory__sets_or_says_why_not() {
+fn keep_freed_memory____at_start____sets_or_says_why_not() {
     let kept = keep_freed_memory(FOR_NODE);
     if cfg!(all(target_os = "linux", target_env = "gnu")) {
         assert!(matches!(kept, Kept::Set | Kept::Environment), "{kept:?}");
