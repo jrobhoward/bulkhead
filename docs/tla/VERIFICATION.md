@@ -380,6 +380,24 @@ Differences:
 - **Abandonment.** The code abandons an activation when a pair node reaches the witness while it fences, and the DR node is answered so (`abandoned`). The model's operator is always right, so no run abandons. A fence still in flight after an abandonment must not start a new one: the DR node's first drill (`bulkhead-soak dr --apart`, 2026-11-20) found it doing so and promoting the DR node unasked once site 1 went quiet. A fence now names the operator's activation (`DrIntent::Fence { attempt }`, when it was asked) and the witness fences once per attempt (`fenced_for`); a restart of the witness ends the session, so no fence sent before it arrives after it.
 - **Answers to the operator.** The code answers `dr activate` and `dr failback` after 25 s without the witness's word and goes on following it; the model has no operator answer, only what runs.
 
+## Durable streams (spike S44)
+
+`StreamReplication.tla` is S20's `PairReplication.tla` with a stream added as commands in the same log: publishes confirmed at `local` (on the primary's disk) or `pair` (committed), one work-queue consumer of one instance, deliveries recorded in the log or counted in memory, acknowledgements, redelivery after a deadline or a consumer's crash, dead letters after `max_deliver`, and a limit that drops the oldest message or refuses a publish (`spikes/s44/README.md`). Checked with kripke 0.9.0 (built from its `v0.9.0` tag), not TLC, on the 16-core development machine, 2026-11-29; the machine was shared with other kripke jobs, so the times are contended.
+
+| Config | Faults | Distinct states | Result |
+| --- | --- | --- | --- |
+| `Str_Off1` | the stream off, otherwise S20's `Design1` | 29,630,926 | pass (8 min 1 s, 8 workers, depth 47): `Design1`'s count with TLC on 2026-10-21, so the copy adds nothing when off |
+| `Str_NoDeliverCommitted` | one; delivery from the whole log, attempts in memory | 38 (stopped) | `NoPhantom` violated: an uncommitted message handed over |
+| `Str_NoDurableDelivery` | one; attempts in the primary's memory | 88,842 (stopped) | `MaxDeliverHeld` violated: a new primary counts again from zero |
+| `Str_NoDeliverWhileRunning` | three link faults at once, no crashes; attempts in memory | 677,671 (stopped) | `AckedStaysAcked` violated: a primary that kept its role without its lease delivers a message whose ack the new primary committed |
+| `Str_Vac_LocalLoss` | one | 147 (stopped) | violated, as it must be: a `local` publish missing from the new primary |
+| `Str_Vac_Redelivery` | one, a switchover | 212,743 (stopped) | violated, as it must be: a message handed over again after a failover |
+| `Str_Vac_DeadLetter` | none | 17,882 (stopped) | violated, as it must be |
+| `Str_Vac_Ack` | none | 1,009 (stopped) | violated, as it must be |
+| `Str_Vac_Discard`, `Str_Vac_Refused` | none, two messages at a limit of one | 94 each (stopped) | violated, as they must be |
+
+`DeliverCommitted` and `DeliverWhileRunning` each matter only for attempts counted in memory: with `DurableDelivery` a message is handed over once its delivery entry, after its publish, commits, and only a primary that runs commits. Without either rule, `DurableDelivery` alone held through 39 million and 41 million distinct states before those runs were stopped.
+
 ## Running the specifications
 
 ```sh
@@ -403,6 +421,14 @@ Disaster recovery, from `docs/tla`:
 bash dr-mkcfg.sh                                      # writes every DrF_* and DrR_* config
 DR_WORKERS=12 ./dr-run.sh DrF_Operator_Site1          # exhaustive, with checkpoints
 DR_SIMULATE=30 ./dr-run.sh DrF_Operator2              # random traces for 30 minutes
+```
+
+Durable streams (S44), with kripke (`KRIPKE` names the binary), from `docs/tla`:
+
+```sh
+bash str-mkcfg.sh                                     # writes every Str_* config
+STR_WORKERS=12 ./str-run.sh Str_Design1               # exhaustive, with checkpoints
+STR_SIMULATE=30 ./str-run.sh Str_Sim2                 # random traces for 30 minutes
 ```
 
 TLC 1.8 or later (`tla2tools.jar` from https://github.com/tlaplus/tlaplus/releases), Java 11 or later. None of this runs in CI.

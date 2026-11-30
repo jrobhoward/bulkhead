@@ -22,6 +22,7 @@ BENCHES=(
   "cluster-pair|cluster with the two nodes as two processes on this machine|scripts/cluster_pair.sh 4"
   "kv|keyvalue memory buckets from a native program, each operation a request to the node: single operations, ordered reads, 1 to 16 instances on one bucket, bytes per entry (1 and 4 workers)|R/examples/kv_cost 1; R/examples/kv_cost 4"
   "kv-rc|kv with every bucket read_concurrency (reads without a lock, spike S26), 4 workers|KV_READ_CONCURRENCY=1 R/examples/kv_cost 4"
+  "replication|writes to a disk bucket and to a replicated (cluster) bucket on a pair and a witness over QUIC on loopback, one writer and 16 and 64, alone; a stream on today's paths: publishes at local and pair, work-queue cycles, the time to a consumer's notice (spike S44)|R/examples/replication_cost 4"
   "native|native-process instances through bulkhead-runner: calls from the host and between instances, requests from a callback, casts, start (4 workers)|R/examples/native_cost 4"
   "beam-cluster|BEAM reference for cluster: two Erlang nodes as two processes on this machine, the same runs over distributed Erlang, plain TCP then TLS (4 schedulers)|scripts/beam_cluster_pair.sh; scripts/beam_cluster_pair.sh tls"
   "beam-ets|ETS reference for kv: the same loops in an Erlang process against set and ordered_set tables (1 and 4 schedulers)|ERL_FLAGS='+S 1:1' escript scripts/beam_ets.escript; ERL_FLAGS='+S 4:4' escript scripts/beam_ets.escript"
@@ -67,6 +68,7 @@ cargo build -q --release -p bulkhead-runner
 cargo build -q --release -p bulkhead-fixture-native
 cargo build -q --release -p bulkhead-fixture-kvbench --bin bulkhead-fixture-kvbench
 cargo build -q --release -p bulkhead-fixture-msgbench --bin bulkhead-fixture-msgbench
+cargo build -q --release -p bulkhead-fixture-sdk --bin bulkhead-fixture-sdk
 
 mkdir -p target/bench
 stamp=$(date -u +%Y-%m-%dT%H%MZ)
