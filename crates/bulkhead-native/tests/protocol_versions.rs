@@ -423,6 +423,7 @@ fn requests() -> Vec<Request> {
             headers: vec![("x".into(), Bytes(vec![1]))],
             body: Bytes(vec![0, 255]),
             timeout_ms: Some(500),
+            body_blob: None,
         }),
         Request::Extension {
             package: "example:greeting".into(),
@@ -480,6 +481,7 @@ fn answers() -> Vec<Answer> {
             status: 200,
             headers: vec![("content-type".into(), Bytes(b"text/plain".to_vec()))],
             body: Bytes(vec![0, 255]),
+            body_blob: None,
         })),
         Answer::Extension(Err(ExtensionError::NoSuchFunction("greet#x".into()))),
         Answer::Sender(Ok(SenderChannel {

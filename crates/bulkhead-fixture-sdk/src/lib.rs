@@ -37,6 +37,12 @@
 //!   request (`bulkhead_sdk::http_client`); replies `<status> <body>`, or
 //!   `err:<error>`. `fetch-with <header> <url>`: a GET with header
 //!   `<header>: 1`, replied the same way.
+//! - `fetch-blob <method> <url> <size>`: an outgoing request whose body is
+//!   a blob of `<size>` bytes, byte i being `i % 251` (none for 0), then
+//!   released; replies `<status> <body>` for a body in the response, or
+//!   `<status> len=<n> fnv=<16 hex digits> blob=yes` for one in a blob,
+//!   read and released (ROADMAP BL2). `fetch-blob-id <method> <url> <id>`:
+//!   a request naming blob `<id>` as its body, replied as `fetch`.
 //! - Blobs (`bulkhead_sdk::blob`), space separated: `blob-put <size>
 //!   <text>` fills a new blob with `<text>` repeated, seals it and replies
 //!   its id; `blob-share <id> <app>`, `blob-release <id>`: `ok`;
@@ -54,7 +60,11 @@
 //! - HTTP requests (`bulkhead_sdk::http`), by the end of the path: `/plain`
 //!   replies a plain text envelope; `/status/<n>` replies status n;
 //!   `/crash` panics; `/never` never replies; `/big/<n>` replies n bytes;
-//!   `/client` replies the client certificate's SHA-256, or `-`; `/trace`
+//!   `/client` replies the client certificate's SHA-256, or `-`; `/sum`
+//!   replies `len=<n> fnv=<16 hex digits> blob=<yes|no>` for the body, read
+//!   from its blob when it has one and released (ROADMAP BL2);
+//!   `/blob/<n>` replies n bytes, byte i being `i % 251`, as a blob;
+//!   `/trace`
 //!   the call's `traceparent` (ROADMAP O1), or `-`; anything else replies 200 with
 //!   `<method> <path>?<query> key=<key> body=<body> scheme=<scheme> pid=<pid>`.
 //! - `file-fill <guest dir>` (`bulkhead_sdk::files`): 1 MiB pieces into
@@ -189,8 +199,114 @@ fn metric(command: &str) -> Result<(), bulkhead_sdk::metrics::MetricsError> {
     Ok(())
 }
 
-fn http(ctx: &mut Ctx, req: &Request) -> Reply {
+/// FNV-1a, 64 bits: the fixture's checksum of a body.
+fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3)
+    })
+}
+
+/// `/sum`: the body's length and checksum, from its blob if it has one.
+fn sum(req: &Request) -> Result<String, bulkhead_sdk::blob::BlobError> {
+    let (len, hash) = match req.body_reader()? {
+        Some(reader) => {
+            let map = reader.map()?;
+            (map.len(), fnv(&map))
+        }
+        None => (req.body.len(), fnv(&req.body)),
+    };
+    req.release_body()?;
+    let blob = if req.body_blob.is_some() { "yes" } else { "no" };
+    Ok(format!("len={len} fnv={hash:016x} blob={blob}"))
+}
+
+/// A new blob of `n` bytes, byte i being `i % 251`, unsealed.
+fn pattern_writer(n: u64) -> Result<bulkhead_sdk::blob::BlobWriter, bulkhead_sdk::blob::BlobError> {
+    let writer = bulkhead_sdk::blob::BlobWriter::create(n)?;
+    let chunk: Vec<u8> = (0..251 * 4096).map(|i| (i % 251) as u8).collect();
+    let mut at = 0;
+    while at < n {
+        let take = (n - at).min(chunk.len() as u64);
+        writer.write_at(at, &chunk[..take as usize])?;
+        at += take;
+    }
+    Ok(writer)
+}
+
+/// `fetch-blob`: a request with a blob body, and the response's blob read.
+fn fetch_blob(rest: &str) -> Result<String, String> {
+    use bulkhead_sdk::blob;
+    let mut parts = rest.split(' ');
+    let (method, url) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    let size: u64 = parts
+        .next()
+        .unwrap_or("0")
+        .parse()
+        .map_err(|e| format!("{e}"))?;
+    let mut request = bulkhead_sdk::http_client::Request::new(method, url);
+    let sent = if size > 0 {
+        let id = pattern_writer(size)
+            .and_then(|w| w.seal(None))
+            .map_err(|e| e.to_string())?;
+        request = request.body_blob(id);
+        Some(id)
+    } else {
+        None
+    };
+    let reply = bulkhead_sdk::http_client::send(&request);
+    if let Some(id) = sent {
+        blob::release(id).map_err(|e| e.to_string())?;
+    }
+    let reply = reply.map_err(|e| e.to_string())?;
+    let Some(id) = reply.body_blob else {
+        return Ok(format!(
+            "{} {}",
+            reply.status,
+            String::from_utf8_lossy(&reply.body)
+        ));
+    };
+    let reader = blob::open(id).map_err(|e| e.to_string())?;
+    let map = reader.map().map_err(|e| e.to_string())?;
+    let text = format!(
+        "{} len={} fnv={:016x} blob=yes",
+        reply.status,
+        map.len(),
+        fnv(&map)
+    );
+    drop(map);
+    blob::release(id).map_err(|e| e.to_string())?;
+    Ok(text)
+}
+
+/// `fetch-blob-id`: a request naming a blob by id, as `fetch` replies.
+fn fetch_blob_id(rest: &str) -> String {
+    let mut parts = rest.split(' ');
+    let (method, url) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    let id = bulkhead_sdk::blob::BlobId(parts.next().unwrap_or("0").parse().unwrap_or(0));
+    let request = bulkhead_sdk::http_client::Request::new(method, url).body_blob(id);
+    match bulkhead_sdk::http_client::send(&request) {
+        Ok(r) => format!("{} {}", r.status, String::from_utf8_lossy(&r.body)),
+        Err(e) => format!("err:{e}"),
+    }
+}
+
+/// `/blob/<n>`: n bytes of `i % 251` as a blob response.
+fn blob_response(n: u64, call: CallRef) -> Result<Response, bulkhead_sdk::blob::BlobError> {
+    Response::blob(200, pattern_writer(n)?, call)
+}
+
+fn http(ctx: &mut Ctx, call: CallRef, req: &Request) -> Reply {
     let path = req.path.as_str();
+    if path.ends_with("/sum") {
+        let text = sum(req).unwrap_or_else(|e| format!("err:{e}"));
+        return Reply::Now(Response::text(200, text).into());
+    }
+    if let Some((_, n)) = path.rsplit_once("/blob/") {
+        return Reply::Now(match blob_response(n.parse().unwrap_or(0), call) {
+            Ok(r) => r.into(),
+            Err(e) => Response::text(500, format!("err:{e}")).into(),
+        });
+    }
     if path.ends_with("/plain") {
         return Reply::Now(Envelope::text("plain"));
     }
@@ -480,7 +596,7 @@ impl App for Fixture {
         self.sick.clone().map_or(Ok(()), Err)
     }
 
-    fn handle_call(&mut self, ctx: &mut Ctx, _call: CallRef, msg: Envelope) -> Reply {
+    fn handle_call(&mut self, ctx: &mut Ctx, call: CallRef, msg: Envelope) -> Reply {
         if let Some(req) = Request::from_envelope(&msg) {
             // The call's `traceparent`, as the ingress set it (ROADMAP O1).
             if req.path.ends_with("/trace") {
@@ -488,7 +604,7 @@ impl App for Fixture {
                 let body = trace.unwrap_or_else(|| "-".into());
                 return Reply::Now(Response::text(200, body).into());
             }
-            return http(ctx, &req);
+            return http(ctx, call, &req);
         }
         let command = msg.as_text().unwrap_or("");
         if let Some(rest) = command.strip_prefix("fetch-with ") {
@@ -502,6 +618,14 @@ impl App for Fixture {
         }
         if let Some(rest) = command.strip_prefix("fetch ") {
             return Reply::Now(Envelope::text(fetch(rest)));
+        }
+        if let Some(rest) = command.strip_prefix("fetch-blob-id ") {
+            return Reply::Now(Envelope::text(fetch_blob_id(rest)));
+        }
+        if let Some(rest) = command.strip_prefix("fetch-blob ") {
+            return Reply::Now(Envelope::text(
+                fetch_blob(rest).unwrap_or_else(|e| format!("err:{e}")),
+            ));
         }
         if let Some(guest) = command.strip_prefix("file-fill ") {
             return Reply::Now(Envelope::text(file_fill(guest)));

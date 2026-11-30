@@ -70,6 +70,8 @@ struct Driver {
     rt: Runtime,
     program: PathBuf,
     args: serde_json::Value,
+    /// Its blobs' `max_bytes` (ROADMAP BL2).
+    blob_bytes: u64,
     /// Every certificate and key file, with its identity at the start.
     files: std::sync::Mutex<Vec<(PathBuf, Identity)>>,
     /// Checked this often for a renamed file (`None`: on reloads only).
@@ -248,9 +250,10 @@ fn tls_files(config: &NodeConfig) -> Vec<PathBuf> {
 
 /// The driver's manifest: one instance, its init arguments, restarts that
 /// never give up, its metrics named as the node's ingress's were
-/// (`bulkhead_http_*`).
+/// (`bulkhead_http_*`), and blobs up to `blob_bytes` (node config's
+/// `[blobs] max_bytes`) for request bodies over 16 MiB (ROADMAP BL2).
 #[cfg(feature = "http")]
-fn ingress_manifest(args: serde_json::Value) -> Result<AppManifest, NodeError> {
+fn ingress_manifest(args: serde_json::Value, blob_bytes: u64) -> Result<AppManifest, NodeError> {
     let spec = serde_json::json!({
         "kind": "native-process",
         "native": { "program": "executable" },
@@ -261,7 +264,10 @@ fn ingress_manifest(args: serde_json::Value) -> Result<AppManifest, NodeError> {
             "memory_max": "512MiB",
             "message_max_bytes": "16MiB",
         },
-        "capabilities": { "bulkhead:metrics": { "prefix": "bulkhead_http" } },
+        "capabilities": {
+            "bulkhead:metrics": { "prefix": "bulkhead_http" },
+            "bulkhead:blobs": { "max_bytes": blob_bytes },
+        },
     });
     super::builtin::manifest(INGRESS_APP, "The node's HTTP ingress", &spec)
 }
@@ -300,7 +306,8 @@ impl Ingress {
             path: program.clone(),
             kind: bulkhead_bundle::manifest::NativeProgram::Executable,
         });
-        let deployment = AppDeployment::new(ingress_manifest(args.clone())?, code);
+        let blob_bytes = config.blobs.max_bytes.bytes();
+        let deployment = AppDeployment::new(ingress_manifest(args.clone(), blob_bytes)?, code);
         super::builtin::start(rt, apps, deployment).await?;
         ingress.serving = true;
         let files = tls_files(config)
@@ -320,6 +327,7 @@ impl Ingress {
             rt: rt.clone(),
             program,
             args,
+            blob_bytes,
             files: std::sync::Mutex::new(files),
             every,
             restarting: tokio::sync::Mutex::new(()),
@@ -384,7 +392,7 @@ impl Ingress {
             kind: bulkhead_bundle::manifest::NativeProgram::Executable,
         });
         let deployment = AppDeployment::new(
-            ingress_manifest(driver.args.clone()).map_err(|e| e.to_string())?,
+            ingress_manifest(driver.args.clone(), driver.blob_bytes).map_err(|e| e.to_string())?,
             code,
         );
         // Requests in flight end with it; the listeners stay the node's.

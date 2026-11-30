@@ -82,6 +82,11 @@ pub const PRIV_ENV: &str = "BULKHEAD_PRIV";
 /// the frame around it.
 pub const MAX_FRAME: usize = 17 << 20;
 
+/// The largest HTTP body that travels in its message (ROADMAP BL2): a
+/// larger one, to or from an app granted `bulkhead:blobs`, passes as a
+/// blob, and is refused for an app without it.
+pub const IN_FRAME: u64 = 16 << 20;
+
 /// An instance's address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Pid {
@@ -918,6 +923,18 @@ pub enum BlobRequest {
         /// The blob.
         id: BlobId,
     },
+    /// Let the app of the caller waiting on `call_ref` open a sealed blob
+    /// this app wrote: [`BlobAnswer::Unit`] (ROADMAP BL2). The messaging
+    /// ACLs do not apply, as they do not to a reply; this instance must
+    /// still hold the call unanswered ([`BlobError::NotFound`] once it is
+    /// answered), and the caller be an instance on this node
+    /// ([`BlobError::Denied`] otherwise).
+    ShareCaller {
+        /// The blob.
+        id: BlobId,
+        /// The call, as `ToApp::Call`'s `call_ref` named it.
+        call_ref: u64,
+    },
 }
 
 /// A blob request's answer.
@@ -1016,11 +1033,15 @@ pub struct HttpRequest {
     pub url: String,
     /// Header names and values.
     pub headers: Vec<(String, Bytes)>,
-    /// The body.
+    /// The body; empty when `body_blob` carries it.
     pub body: Bytes,
     /// The longest wait for the first byte and between bytes, shortened
     /// to node config's; `None` for node config's.
     pub timeout_ms: Option<u32>,
+    /// A body over [`IN_FRAME`], as a sealed blob this app wrote or was
+    /// shared (ROADMAP BL2); the node lets the app's egress driver read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_blob: Option<BlobId>,
 }
 
 /// An HTTP response, whole.
@@ -1030,8 +1051,13 @@ pub struct HttpResponse {
     pub status: u16,
     /// Header names and values.
     pub headers: Vec<(String, Bytes)>,
-    /// The body.
+    /// The body; empty when `body_blob` carries it.
     pub body: Bytes,
+    /// A body over [`IN_FRAME`], as a blob shared with the app (ROADMAP
+    /// BL2), only for an app granted `bulkhead:blobs`: the app releases it
+    /// once read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_blob: Option<BlobId>,
 }
 
 /// Why an HTTP request failed: as `bulkhead_sdk::http_client::HttpError`.

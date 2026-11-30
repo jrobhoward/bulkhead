@@ -240,6 +240,7 @@ fn route(prefix: &str) -> HttpRoute {
         hash_header: Some("x-customer".into()),
         max_body: 1024,
         timeout: Duration::from_secs(3),
+        blobs: false,
     }
 }
 

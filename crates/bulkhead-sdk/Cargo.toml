@@ -21,11 +21,12 @@ keyvalue = []
 connection = []
 # `bulkhead_sdk::groups`: process groups and publish (`bulkhead:groups`).
 groups = []
-# `bulkhead_sdk::http`: HTTP requests from the node's ingress, as calls.
-http = []
+# `bulkhead_sdk::http`: HTTP requests from the node's ingress, as calls; a
+# body over 16 MiB passes as a blob.
+http = ["blob"]
 # `bulkhead_sdk::http_client`: HTTP requests from the app
-# (`bulkhead:http-egress`).
-http-client = []
+# (`bulkhead:http-egress`); a body over 16 MiB passes as a blob.
+http-client = ["blob"]
 # `bulkhead_sdk::net`: TCP from the app (`bulkhead:sockets`), with readiness as
 # messages (`bulkhead:io`).
 net = []

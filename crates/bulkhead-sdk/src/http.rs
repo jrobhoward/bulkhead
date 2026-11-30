@@ -23,6 +23,7 @@
 use ciborium::Value;
 use serde::Serialize;
 
+use crate::blob::{self, BlobError, BlobId, BlobReader, BlobWriter};
 use crate::envelope::{Envelope, MessageError};
 
 /// The `schema` of a request envelope.
@@ -43,8 +44,13 @@ pub struct Request {
     pub query: Option<String>,
     /// Headers in order, names lowercase.
     pub headers: Vec<(String, String)>,
-    /// The whole body.
+    /// The whole body; empty when `body_blob` carries it.
     pub body: Vec<u8>,
+    /// A body over 16 MiB, as a blob shared with this app (it declares
+    /// `bulkhead:blobs`, ROADMAP BL2): read it with [`Request::body_reader`]
+    /// and release it with [`Request::release_body`] once read; the node
+    /// frees it at the route's timeout otherwise.
+    pub body_blob: Option<BlobId>,
     /// The value of the route's `hash_header`, if it names one.
     pub key: Option<String>,
     /// The client's certificate, verified by the ingress against the
@@ -108,6 +114,7 @@ impl Request {
             query: get_text("query"),
             headers: pairs(field(map, "headers")),
             body,
+            body_blob: blob_field(map),
             key: get_text("key"),
             client_cert: field(map, "client_cert")
                 .and_then(Value::as_map)
@@ -135,6 +142,26 @@ impl Request {
         std::str::from_utf8(&self.body).ok()
     }
 
+    /// The body's blob, opened to read, when it has one (ROADMAP BL2);
+    /// `None` for a body in [`Request::body`].
+    ///
+    /// # Errors
+    ///
+    /// As [`blob::open`]: [`BlobError::NotFound`] once the route's
+    /// timeout has passed.
+    pub fn body_reader(&self) -> Result<Option<BlobReader>, BlobError> {
+        self.body_blob.map(blob::open).transpose()
+    }
+
+    /// This app is done with the body's blob, if it has one.
+    ///
+    /// # Errors
+    ///
+    /// As [`blob::release`].
+    pub fn release_body(&self) -> Result<(), BlobError> {
+        self.body_blob.map_or(Ok(()), blob::release)
+    }
+
     /// The query parameter `name`, undecoded.
     #[must_use]
     pub fn param(&self, name: &str) -> Option<&str> {
@@ -158,6 +185,7 @@ impl Request {
             query: self.query.as_deref(),
             headers: &self.headers,
             body: &self.body,
+            body_blob: self.body_blob.map(|b| b.0),
             key: self.key.as_deref(),
             client_cert: self.client_cert.as_ref().map(|c| CertWire {
                 sha256: &c.sha256,
@@ -180,6 +208,8 @@ struct RequestWire<'a> {
     #[serde(serialize_with = "byte_string")]
     body: &'a [u8],
     #[serde(skip_serializing_if = "Option::is_none")]
+    body_blob: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     key: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     client_cert: Option<CertWire<'a>>,
@@ -199,6 +229,8 @@ struct ResponseWire<'a> {
     headers: &'a [(String, String)],
     #[serde(serialize_with = "byte_string")]
     body: &'a [u8],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    body_blob: Option<u64>,
 }
 
 /// Bytes as a CBOR byte string.
@@ -243,8 +275,11 @@ pub struct Response {
     pub status: u16,
     /// Headers in order.
     pub headers: Vec<(String, String)>,
-    /// The body.
+    /// The body; empty when `body_blob` carries it.
     pub body: Vec<u8>,
+    /// A body over 16 MiB, as a blob shared with the ingress
+    /// ([`Response::blob`], ROADMAP BL2).
+    pub body_blob: Option<BlobId>,
 }
 
 impl Response {
@@ -255,7 +290,31 @@ impl Response {
             status,
             headers: Vec::new(),
             body: Vec::new(),
+            body_blob: None,
         }
+    }
+
+    /// A response with `status` whose body is `body`, a blob this app
+    /// filled, for the request the call `call` carries (ROADMAP BL2;
+    /// `bulkhead:blobs`): sealed, shared with the caller (the ingress) and
+    /// released by this app, so the ingress frees it once sent. For a body
+    /// over 16 MiB, which a reply cannot carry; a smaller one is cheaper
+    /// in [`Response::body`].
+    ///
+    /// # Errors
+    ///
+    /// As [`BlobWriter::seal`] and [`blob::share_caller`].
+    pub fn blob(status: u16, body: BlobWriter, call: crate::CallRef) -> Result<Self, BlobError> {
+        let id = body.seal(None)?;
+        let shared = blob::share_caller(id, call);
+        // This app's hold goes either way: the caller's keeps it alive.
+        let released = blob::release(id);
+        shared?;
+        released?;
+        Ok(Self {
+            body_blob: Some(id),
+            ..Self::new(status)
+        })
     }
 
     /// A `text/plain` response.
@@ -299,6 +358,7 @@ impl Response {
             status: self.status,
             headers: &self.headers,
             body: &self.body,
+            body_blob: self.body_blob.map(|b| b.0),
         };
         encode(&wire, self.body.len(), RESPONSE_SCHEMA)
     }
@@ -318,8 +378,17 @@ impl Response {
                 .and_then(|i| u16::try_from(i).ok())?,
             headers: pairs(field(map, "headers")),
             body,
+            body_blob: blob_field(map),
         })
     }
+}
+
+/// The `body_blob` key of a request or response map.
+fn blob_field(map: &[(Value, Value)]) -> Option<BlobId> {
+    field(map, "body_blob")
+        .and_then(Value::as_integer)
+        .and_then(|i| u64::try_from(i).ok())
+        .map(BlobId)
 }
 
 impl Response {
@@ -385,6 +454,7 @@ impl Response {
             status,
             headers,
             body,
+            body_blob: blob_field(map),
         })
     }
 }
@@ -408,6 +478,10 @@ pub struct Route {
     pub max_body: u64,
     /// Time allowed for the reply, in milliseconds.
     pub timeout_ms: u64,
+    /// Whether the app takes a body over 16 MiB as a blob (it declares
+    /// `bulkhead:blobs`, ROADMAP BL2); missing from an older node's table.
+    #[serde(default)]
+    pub blobs: bool,
 }
 
 impl Route {

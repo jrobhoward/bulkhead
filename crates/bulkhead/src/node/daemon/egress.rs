@@ -24,11 +24,13 @@ use crate::node::error::NodeError;
 /// A driver's manifest: one instance; messages from itself alone, so no
 /// app reaches it but through the node's checks; restarts that never give
 /// up; its counters as `bulkhead_egress_*`; a sender channel for each of
-/// its `threads`.
+/// its `threads`; blobs up to `blob_bytes` (node config's `[blobs]
+/// max_bytes`) for response bodies over 16 MiB (ROADMAP BL2).
 fn manifest(
     driver: &str,
     args: serde_json::Value,
     threads: usize,
+    blob_bytes: u64,
 ) -> Result<AppManifest, NodeError> {
     let spec = serde_json::json!({
         "kind": "native-process",
@@ -40,6 +42,7 @@ fn manifest(
         "messaging_acl": { "accept_from": [driver], "may_call": [driver] },
         "capabilities": {
             "bulkhead:metrics": { "prefix": "bulkhead_egress" },
+            "bulkhead:blobs": { "max_bytes": blob_bytes },
         },
     });
     builtin::manifest(driver, "An app's outgoing HTTP", &spec)
@@ -106,7 +109,15 @@ impl Node {
         builtin::start(
             &self.rt,
             &self.apps,
-            AppDeployment::new(manifest(&driver, args, self.config.egress.threads)?, code),
+            AppDeployment::new(
+                manifest(
+                    &driver,
+                    args,
+                    self.config.egress.threads,
+                    self.config.blobs.max_bytes.bytes(),
+                )?,
+                code,
+            ),
         )
         .await?;
         tracing::info!(app = %name, "egress driver started");

@@ -150,6 +150,7 @@ fn routes_event____documented_example____every_field() {
             hash_header: Some("x-customer".into()),
             max_body: 1_048_576,
             timeout_ms: 30_000,
+            blobs: true,
         }]
     );
 }

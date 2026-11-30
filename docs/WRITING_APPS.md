@@ -327,6 +327,8 @@ The writer makes a blob of a fixed size (counted against its `max_bytes`), fills
 
 Below about 1 MiB a message is cheaper: a blob costs about 100 µs before its first byte and a page fault every 4 KiB (spike S42). On FreeBSD a mapped blob counts in the reader's memory; copy with `read_at` where that matters.
 
+HTTP bodies over 16 MiB pass as blobs for an app that declares `bulkhead:blobs` (ROADMAP BL2), with a route `max_body` above 16 MiB. A request's body arrives in `req.body_blob` instead of `req.body`: read it with `req.body_reader()` (a `BlobReader`, mapped or copied) and release it with `req.release_body()`; the ingress frees it at the route's timeout otherwise. A client must send such a body with a `content-length` (else 411). A reply's body over 16 MiB is a blob the app fills: `Response::blob(200, writer, call)` seals it, shares it with the caller (`blob::share_caller`, which needs no ACL) and releases the app's hold. Outgoing requests work the same way: `http_client::Request::body_blob(id)` sends a blob the app holds as the body, and a response body over 16 MiB with a `content-length` comes back in `Response::body_blob`, to open and release.
+
 ## Connection handlers
 
 A connection handler serves TCP connections instead of messages: the node accepts each connection on a listener and hands it to the handler. Enable the SDK's `connection` feature, implement `connection::Handler`, and export it with `bulkhead_sdk::connection_handler!`:

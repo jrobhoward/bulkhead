@@ -330,3 +330,62 @@ async fn sdk____unshared_or_missing____the_sdk_errors() {
     assert_eq!(unshared, "err:access denied");
     assert_eq!(missing, "err:no such blob");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn blob____shared_with_the_caller____opened_by_it_outside_the_acl() {
+    let n = node().await;
+    // The writer may not share with `outsider` (it accepts only
+    // `reader`), but may with the app whose call it answers (ROADMAP BL2).
+    let id = n.sealed(4096, "x", 0).await;
+    let by_acl = n.ask("writer", &format!("blob-share {id} outsider")).await;
+
+    let answered = n
+        .ask("outsider", "call-app writer k blob-for-caller 4096 caller")
+        .await;
+    let read = n.ask("outsider", &format!("blob-open {answered}")).await;
+    let other = n.ask("reader", &format!("blob-open {answered}")).await;
+
+    assert_eq!(by_acl, "err:Denied");
+    assert_eq!(read, "4096 callercallercall", "{answered}");
+    assert_eq!(other, "err:Denied");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn blob____shared_with_the_caller_from_a_sender_thread____opened_by_it() {
+    let n = node().await;
+
+    let answered = n
+        .ask(
+            "reader",
+            "call-app writer k sender-blob-for-caller 4096 thread",
+        )
+        .await;
+    let read = n.ask("reader", &format!("blob-open {answered}")).await;
+
+    assert_eq!(read, "4096 threadthreadthre", "{answered}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn blob____shared_with_a_caller_that_is_the_host____denied() {
+    let n = node().await;
+
+    let answered = n.ask("writer", "blob-for-caller 4096 host").await;
+
+    assert_eq!(answered, "err:Denied");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn blob____released_by_the_writer_after_sharing_with_the_caller____lives_until_the_caller_releases()
+ {
+    let n = node().await;
+    let answered = n
+        .ask("reader", "call-app writer k blob-for-caller 4096 held")
+        .await;
+    let held = n.rt.blob_usage("writer");
+
+    let released = n.ask("reader", &format!("blob-release {answered}")).await;
+
+    assert_eq!(held, (1, 4096), "{answered}");
+    assert_eq!(released, "ok");
+    assert_eq!(n.rt.blob_usage("writer"), (0, 0));
+}

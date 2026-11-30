@@ -51,7 +51,7 @@ fn redirect____path_and_query____307_under_the_partner_url() {
 fn from_call____app_response____its_status_headers_and_body() {
     let app = Response::new(201).header("x-a", "1").body("made");
 
-    let r = from_call(Ok(reply(&app)), 1 << 20);
+    let r = from_call(Ok(reply(&app)), 1 << 20).unwrap();
 
     assert_eq!(r.status(), StatusCode::CREATED);
     assert_eq!(r.headers()["x-a"], "1");
@@ -59,10 +59,36 @@ fn from_call____app_response____its_status_headers_and_body() {
 }
 
 #[test]
+fn from_call____response_body_in_a_blob____the_response_and_its_blob_to_read() {
+    let app = Response {
+        body_blob: Some(bulkhead_sdk::blob::BlobId(7)),
+        ..Response::new(200).header("x-a", "1")
+    };
+
+    let blob = *from_call(Ok(reply(&app)), 1 << 20).unwrap_err();
+
+    assert_eq!(blob.1, BlobId(7));
+    assert_eq!(blob.0.status, 200);
+    assert_eq!(blob.0.headers, vec![("x-a".to_string(), "1".to_string())]);
+}
+
+#[test]
+fn no_blob____the_drivers_blobs_full_or_too_large____503_with_retry_after_or_413() {
+    let full = no_blob(&BlobError::OverQuota);
+    let large = no_blob(&BlobError::TooLarge);
+    let other = no_blob(&BlobError::Denied);
+
+    assert_eq!(full.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(full.headers()[RETRY_AFTER], "1");
+    assert_eq!(large.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(other.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[test]
 fn from_call____reply_over_max_response____502() {
     let app = Response::new(200).body(vec![0u8; 100]);
 
-    let r = from_call(Ok(reply(&app)), 10);
+    let r = from_call(Ok(reply(&app)), 10).unwrap();
 
     assert_eq!(r.status(), StatusCode::BAD_GATEWAY);
 }
@@ -71,7 +97,7 @@ fn from_call____reply_over_max_response____502() {
 fn from_call____header_http_does_not_allow____502() {
     let app = Response::new(200).header("bad header", "x");
 
-    let r = from_call(Ok(reply(&app)), 1 << 20);
+    let r = from_call(Ok(reply(&app)), 1 << 20).unwrap();
 
     assert_eq!(r.status(), StatusCode::BAD_GATEWAY);
 }
@@ -84,14 +110,14 @@ fn from_call____header_http_does_not_allow____502() {
 #[case::access_denied(CallError::AccessDenied, 403)]
 #[case::exited(CallError::Exited(ExitReason::Normal), 502)]
 fn from_call____call_error____its_status(#[case] e: CallError, #[case] code: u16) {
-    let r = from_call(Err(e), 1 << 20);
+    let r = from_call(Err(e), 1 << 20).unwrap();
 
     assert_eq!(r.status().as_u16(), code);
 }
 
 #[test]
 fn from_call____overloaded____503_with_retry_after() {
-    let r = from_call(Err(CallError::Overloaded), 1 << 20);
+    let r = from_call(Err(CallError::Overloaded), 1 << 20).unwrap();
 
     assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(r.headers()[RETRY_AFTER], "1");

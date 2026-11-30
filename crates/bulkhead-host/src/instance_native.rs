@@ -1062,9 +1062,15 @@ impl InstanceTask {
                     request: Request::Blob(request),
                 })) => {
                     let (rt, me) = (state.ctx.rt.clone(), state.ctx.me.clone());
-                    let reply = HostState::<Blobs>::service(state)
-                        .state
-                        .native(request, |app| blobs::may_share(&rt, &me, app));
+                    let waiting = match &request {
+                        p::BlobRequest::ShareCaller { call_ref, .. } => state.caller(*call_ref),
+                        _ => None,
+                    };
+                    let reply = HostState::<Blobs>::service(state).state.native(
+                        request,
+                        |app| blobs::may_share(&rt, &me, app),
+                        |_| blobs::caller_app(&rt, waiting),
+                    );
                     let answer =
                         Answer::Blob(blobs::pass(reply, |fd, kind| port.send_fd(fd, kind)));
                     answered(port, policy.as_deref(), id, answer);
@@ -1258,10 +1264,10 @@ impl InstanceTask {
             Message::Info(_) => None,
         };
         let outcome = match message {
-            Message::Call { msg, reply } => {
+            Message::Call { msg, reply, from } => {
                 let call_ref = self.next_ref;
                 self.next_ref += 1;
-                state.await_reply(call_ref, reply);
+                state.await_reply(call_ref, reply, from);
                 port.send(&ToApp::Call {
                     call_ref,
                     msg: convert::envelope(msg),
@@ -1448,6 +1454,10 @@ impl InstanceTask {
             Op::Connection(accepted) => self.native_connection(state, port, spec, accepted).await,
             Op::Reply { call_ref, msg } => {
                 state.reply_to(call_ref, msg);
+                None
+            }
+            Op::Caller { call_ref, reply } => {
+                let _ = reply.send(state.caller(call_ref));
                 None
             }
         }

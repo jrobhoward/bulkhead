@@ -54,6 +54,18 @@ impl Body for Stall {
 
 type Reply = Response<http_body_util::combinators::BoxBody<Bytes, Infallible>>;
 
+/// As the SDK fixture's.
+fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3)
+    })
+}
+
+/// `n` bytes of `i % 251`, as the SDK fixture's blobs.
+fn pattern(n: usize) -> Vec<u8> {
+    (0..n).map(|i| (i % 251) as u8).collect()
+}
+
 async fn answer(req: Request<Incoming>) -> Result<Reply, Infallible> {
     let path = req.uri().path().to_string();
     let method = req.method().to_string();
@@ -77,6 +89,16 @@ async fn answer(req: Request<Incoming>) -> Result<Reply, Infallible> {
             Response::new(full("late".into()))
         }
         "/stall" => Response::new(Stall(false).boxed()),
+        // The body's length and FNV-1a (ROADMAP BL2).
+        "/sum" => {
+            let body = req.into_body().collect().await.unwrap().to_bytes();
+            Response::new(full(format!("len={} fnv={:016x}", body.len(), fnv(&body))))
+        }
+        // n bytes, byte i being `i % 251`, with a `content-length`.
+        p if p.starts_with("/bytes/") => {
+            let n: usize = p["/bytes/".len()..].parse().unwrap();
+            Response::new(Full::new(Bytes::from(pattern(n))).boxed())
+        }
         _ => {
             let mut r = Response::new(full("missing".into()));
             *r.status_mut() = hyper::StatusCode::NOT_FOUND;
@@ -766,4 +788,75 @@ async fn fetch____from_a_traced_callback____traceparent_sent_unless_turned_off()
     assert_eq!(kept, "200 -", "[egress] traceparent = false");
     a.kill();
     b.kill();
+}
+
+/// An app granted `bulkhead:blobs` too (ROADMAP BL2).
+fn blob_spec(app: &str, allow: &[String]) -> InstanceSpec {
+    let mut s = spec(app, allow, true);
+    s.granted.insert(Capability::Blobs);
+    s.services.blobs.max_bytes = Some(256 << 20);
+    s.services.egress.blobs = true;
+    s
+}
+
+const MIB: usize = 1 << 20;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fetch____body_over_16_mib_in_a_blob____sent_whole_and_freed() {
+    let (address, _) = server(None).await;
+    let rt = runtime(Egress::default()).await;
+    let h = up(&rt, blob_spec("egress-up", &[format!("http://{address}")])).await;
+    let n = 40 * MIB + 7;
+
+    let got = ask(&h, &format!("fetch-blob PUT http://{address}/sum {n}")).await;
+
+    let want = pattern(n);
+    assert_eq!(got, format!("200 len={n} fnv={:016x}", fnv(&want)));
+    assert_eq!(rt.0.blob_usage("egress-up"), (0, 0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fetch____response_over_16_mib____a_blob_for_an_app_with_blobs_refused_without() {
+    let (address, _) = server(None).await;
+    let mut egress = Egress::default();
+    egress.max_response_body = 64 << 20;
+    let rt = runtime(egress).await;
+    let allow = [format!("http://{address}")];
+    let with = up(&rt, blob_spec("egress-down", &allow)).await;
+    let without = up(&rt, spec("egress-plain", &allow, true)).await;
+    let n = 40 * MIB + 3;
+    let url = format!("http://{address}/bytes/{n}");
+
+    let got = ask(&with, &format!("fetch-blob GET {url} 0")).await;
+    let refused = ask(&without, &format!("fetch GET {url}")).await;
+    let small = ask(
+        &with,
+        &format!("fetch-blob GET http://{address}/bytes/10 0"),
+    )
+    .await;
+
+    assert_eq!(
+        got,
+        format!("200 len={n} fnv={:016x} blob=yes", fnv(&pattern(n)))
+    );
+    assert!(refused.contains("needs bulkhead:blobs"), "{refused}");
+    assert_eq!(small.len(), "200 ".len() + 10, "{small}");
+    let driver = bulkhead_host::egress_driver_app("egress-down");
+    assert_eq!(rt.0.blob_usage("egress-down"), (0, 0));
+    assert_eq!(rt.0.blob_usage(&driver), (0, 0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fetch____blob_body_the_app_may_not_open____invalid() {
+    let (address, _) = server(None).await;
+    let rt = runtime(Egress::default()).await;
+    let h = up(
+        &rt,
+        blob_spec("egress-other", &[format!("http://{address}")]),
+    )
+    .await;
+
+    let got = ask(&h, &format!("fetch-blob-id PUT http://{address}/sum 999")).await;
+
+    assert!(got.starts_with("err:invalid"), "{got}");
 }

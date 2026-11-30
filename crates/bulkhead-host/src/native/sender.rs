@@ -503,11 +503,30 @@ fn handle(hub: &Arc<Hub>, states: &mut SenderStates, request: Request) -> Handle
                 routes.then(|| ctx.rt.elsewhere(&app)).flatten(),
             ))
         }
+        Request::Blob(p::BlobRequest::ShareCaller { id, call_ref }) => {
+            // The caller is the instance task's to know: asked between
+            // callbacks, as a reply from a sender is sent (ROADMAP BL2).
+            let (blobs, hub) = (states.blobs.clone(), hub.clone());
+            Handled::Later(Box::pin(async move {
+                let ctx = &hub.ctx;
+                let waiting = ctx.me.caller_of(call_ref).await;
+                let reply = blobs.native(
+                    p::BlobRequest::ShareCaller { id, call_ref },
+                    |_| false,
+                    |_| crate::services::blobs::caller_app(&ctx.rt, waiting),
+                );
+                Answer::Blob(crate::services::blobs::pass(reply, |fd, kind| {
+                    hub.fds.send(fd, kind)
+                }))
+            }))
+        }
         Request::Blob(request) => {
             let ctx = &hub.ctx;
-            let reply = states.blobs.native(request, |app| {
-                crate::services::blobs::may_share(&ctx.rt, &ctx.me, app)
-            });
+            let reply = states.blobs.native(
+                request,
+                |app| crate::services::blobs::may_share(&ctx.rt, &ctx.me, app),
+                |_| Err(p::BlobError::Denied),
+            );
             Handled::Now(Answer::Blob(crate::services::blobs::pass(
                 reply,
                 |fd, kind| hub.fds.send(fd, kind),

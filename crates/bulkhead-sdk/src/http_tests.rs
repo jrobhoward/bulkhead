@@ -34,6 +34,9 @@ fn request_value(r: &Request) -> Value {
         (text("headers"), Value::Array(headers)),
         (text("body"), Value::Bytes(r.body.clone())),
     ];
+    if let Some(id) = r.body_blob {
+        map.push((text("body_blob"), Value::Integer(id.0.into())));
+    }
     if let Some(key) = &r.key {
         map.push((text("key"), text(key)));
     }
@@ -65,6 +68,7 @@ fn Request____to_envelope____the_bytes_of_the_value_encoding(
         query: query.map(str::to_string),
         headers: vec![("a".into(), "b".into()), ("c".into(), "d".into())],
         body: vec![7; 70_000],
+        body_blob: None,
         key: key.map(str::to_string),
         client_cert,
     };
@@ -111,6 +115,7 @@ fn Request____envelope____round_trips() {
         query: Some("a=1&b".into()),
         headers: vec![("X-Tenant".into(), "t1".into())],
         body: b"hi".to_vec(),
+        body_blob: None,
         key: Some("t1".into()),
         client_cert: Some(ClientCert {
             sha256: "ab".repeat(32),
@@ -197,6 +202,7 @@ fn route(app: &str, host: Option<&str>, prefix: &str) -> Route {
         hash_header: None,
         max_body: 1024,
         timeout_ms: 1000,
+        blobs: false,
     }
 }
 
@@ -231,4 +237,33 @@ fn Routes____pick____longest_prefix_then_named_host_wins() {
     assert_eq!(named.app, "shop");
     assert_eq!(fallback.app, "root");
     assert!(none);
+}
+
+#[test]
+fn Request____body_in_a_blob____round_trips_with_an_empty_body() {
+    let req = Request {
+        method: "PUT".into(),
+        path: "/upload".into(),
+        body_blob: Some(BlobId(12)),
+        ..Request::default()
+    };
+
+    let env = req.to_envelope();
+    let back = Request::from_envelope(&env).unwrap();
+
+    assert_eq!(env, encode_value(&request_value(&req), REQUEST_SCHEMA));
+    assert_eq!(back, req);
+    assert!(back.body.is_empty());
+}
+
+#[test]
+fn Response____body_in_a_blob____read_back_by_the_ingress() {
+    let r = Response {
+        body_blob: Some(BlobId(9)),
+        ..Response::new(200).header("content-type", "application/octet-stream")
+    };
+
+    let back = Response::from_reply_owned(r.to_envelope()).unwrap();
+
+    assert_eq!(back, r);
 }

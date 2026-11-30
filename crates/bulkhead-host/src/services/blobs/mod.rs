@@ -180,6 +180,7 @@ pub(crate) enum Give {
 pub(crate) type Reply = (BlobAnswer, Option<Give>);
 
 /// One instance's view of the blobs.
+#[derive(Clone)]
 pub(crate) struct Instance {
     granted: bool,
     app: String,
@@ -237,7 +238,9 @@ impl Service for Blobs {
 
 impl Instance {
     /// Answer `request`. `may_share(app)` says whether this app's
-    /// messaging ACL lets it call `app` and `app` accepts it.
+    /// messaging ACL lets it call `app` and `app` accepts it;
+    /// `caller(call_ref)` names the app of the caller waiting on that call
+    /// (`BlobRequest::ShareCaller`, ROADMAP BL2).
     ///
     /// # Errors
     ///
@@ -246,6 +249,7 @@ impl Instance {
         &self,
         request: BlobRequest,
         may_share: impl FnOnce(&str) -> bool,
+        caller: impl FnOnce(u64) -> Result<String, BlobError>,
     ) -> Result<Reply, BlobError> {
         if !self.granted {
             self.stats.blob(REFUSED);
@@ -259,6 +263,11 @@ impl Instance {
             BlobRequest::Share { id, app } => self.share(&mut table, id, &app, may_share),
             BlobRequest::Open { id } => self.open(&table, id),
             BlobRequest::Release { id } => self.release(&mut table, id),
+            // Like a reply, which the messaging ACLs do not check.
+            BlobRequest::ShareCaller { id, call_ref } => match caller(call_ref) {
+                Ok(app) => self.share(&mut table, id, &app, |_| true),
+                Err(e) => Err(e),
+            },
         };
         if answer.is_err() {
             self.stats.blob(REFUSED);
@@ -381,15 +390,105 @@ impl Instance {
 }
 
 /// Whether the app of `me` may share a blob with `app`: its messaging ACL
-/// lets it call `app`, and `app`, running here, accepts it.
+/// lets it call `app`, and `app`, running here, accepts it, as a call
+/// passes (`delivery::permits`: the HTTP ingress driver needs only its own
+/// `may_call`, the apps owning routes, ROADMAP BL2).
 pub(crate) fn may_share(
     rt: &crate::runtime::RuntimeInner,
     me: &crate::instance::InstanceHandle,
     app: &str,
 ) -> bool {
     rt.app_acl(app).is_some_and(|target| {
-        crate::acl::allowed(me.app(), &me.acl().may_call, app, &target.accept_from)
+        if me.routes_driver() {
+            crate::acl::may_call(&me.acl().may_call, app)
+        } else {
+            crate::acl::allowed(me.app(), &me.acl().may_call, app, &target.accept_from)
+        }
     })
+}
+
+/// The app of the caller `from` waiting on a call (`BlobRequest::ShareCaller`,
+/// ROADMAP BL2): `waiting` is `InstanceState::caller`'s answer. Only an
+/// instance on this node: a blob is the node's (BL3).
+pub(crate) fn caller_app(
+    rt: &crate::runtime::RuntimeInner,
+    waiting: Option<Option<Pid>>,
+) -> Result<String, BlobError> {
+    match waiting {
+        None => Err(BlobError::NotFound),
+        Some(None) => Err(BlobError::Denied),
+        Some(Some(pid)) => match crate::delivery::route(rt, pid) {
+            crate::delivery::Route::Local(caller) => Ok(caller.app().to_string()),
+            _ => Err(BlobError::Denied),
+        },
+    }
+}
+
+/// The node's own blob moves, for HTTP egress (ROADMAP BL2).
+#[cfg(feature = "egress")]
+impl Shared {
+    /// Let `to` open blob `id`, which `from` may open (it wrote it or was
+    /// shared it, and has not released it), on the node's own authority:
+    /// a request body an app hands its egress driver (ROADMAP BL2).
+    ///
+    /// # Errors
+    ///
+    /// [`BlobError::NotFound`], [`BlobError::NotSealed`], and
+    /// [`BlobError::Denied`] for a blob `from` may not open.
+    pub(crate) fn lend(&self, id: BlobId, from: &str, to: &str) -> Result<u64, BlobError> {
+        let mut table = self.table();
+        table.sweep(Instant::now());
+        let blob = table.blobs.get_mut(&id.0).ok_or(BlobError::NotFound)?;
+        let holds = blob.app == from || blob.shared.contains(from);
+        if !holds || blob.released.contains(from) {
+            return Err(BlobError::Denied);
+        }
+        if !blob.sealed {
+            return Err(BlobError::NotSealed);
+        }
+        if to != blob.app {
+            blob.shared.insert(to.to_string());
+            blob.released.remove(to);
+        }
+        Ok(blob.size)
+    }
+
+    /// Move blob `id`, written by `from`, to `to`: shared with `to` and
+    /// released by `from` (a response body an egress driver wrote for its
+    /// app, ROADMAP BL2). Its size.
+    ///
+    /// # Errors
+    ///
+    /// As [`Shared::lend`], and [`BlobError::Denied`] for a blob `from`
+    /// did not write.
+    pub(crate) fn hand(&self, id: BlobId, from: &str, to: &str) -> Result<u64, BlobError> {
+        {
+            let table = self.table();
+            let blob = table.blobs.get(&id.0).ok_or(BlobError::NotFound)?;
+            if blob.app != from {
+                return Err(BlobError::Denied);
+            }
+        }
+        let size = self.lend(id, from, to)?;
+        self.release_for(id, from);
+        Ok(size)
+    }
+
+    /// `app` is done with blob `id`, on the node's authority (ROADMAP BL2);
+    /// nothing for a blob already freed or one `app` may not open.
+    pub(crate) fn release_for(&self, id: BlobId, app: &str) {
+        let mut table = self.table();
+        let Some(blob) = table.blobs.get_mut(&id.0) else {
+            return;
+        };
+        if blob.app != app && !blob.shared.contains(app) {
+            return;
+        }
+        blob.released.insert(app.to_string());
+        if blob.done() || !blob.sealed {
+            table.free(id.0, FREED);
+        }
+    }
 }
 
 /// Pass the descriptor a reply gives, with `send`, and name it in the

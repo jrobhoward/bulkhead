@@ -14,8 +14,17 @@
 //!     let text = String::from_utf8_lossy(&reply.body);
 //! }
 //! ```
+//!
+//! A body over 16 MiB, which a message cannot carry, passes as a blob
+//! (ROADMAP BL2; `bulkhead:blobs`): a request's with
+//! [`Request::body_blob`], a blob this app wrote and sealed; a response's,
+//! with a `content-length`, in [`Response::body_blob`], which the app
+//! reads with [`crate::blob::open`] and then releases. Without
+//! `bulkhead:blobs`, a response body over 16 MiB fails the request.
 
 use std::time::Duration;
+
+use crate::blob::BlobId;
 
 /// A request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +37,10 @@ pub struct Request {
     pub headers: Vec<(String, Vec<u8>)>,
     /// The body; empty for none.
     pub body: Vec<u8>,
+    /// A body over 16 MiB, as a sealed blob this app wrote or was shared
+    /// (ROADMAP BL2), instead of `body`. The app still holds it after
+    /// the request, to release.
+    pub body_blob: Option<BlobId>,
     /// Most time to the response headers, and between chunks of its body;
     /// the node's own limits apply when shorter.
     pub timeout: Option<Duration>,
@@ -42,6 +55,7 @@ impl Request {
             url: url.to_string(),
             headers: Vec::new(),
             body: Vec::new(),
+            body_blob: None,
             timeout: None,
         }
     }
@@ -60,6 +74,13 @@ impl Request {
         self
     }
 
+    /// With its body in blob `id` (ROADMAP BL2), in place of a body.
+    #[must_use]
+    pub fn body_blob(mut self, id: BlobId) -> Self {
+        self.body_blob = Some(id);
+        self
+    }
+
     /// With a timeout.
     #[must_use]
     pub fn timeout(mut self, timeout: Duration) -> Self {
@@ -75,8 +96,12 @@ pub struct Response {
     pub status: u16,
     /// Header names (lower case) and values.
     pub headers: Vec<(String, Vec<u8>)>,
-    /// The body.
+    /// The body; empty when `body_blob` carries it.
     pub body: Vec<u8>,
+    /// A body over 16 MiB, as a blob shared with this app (ROADMAP BL2),
+    /// for an app that declares `bulkhead:blobs`: open it with
+    /// [`crate::blob::open`], and release it once read.
+    pub body_blob: Option<BlobId>,
 }
 
 impl Response {
@@ -195,7 +220,7 @@ fn parse_url(url: &str) -> Result<Url<'_>, HttpError> {
 
 /// Send `request` and wait for the whole response: the node sends it
 /// through its egress client on the manifest's rules, and answers with the
-/// response, whose body may be up to 16 MiB.
+/// response, whose body may be up to 16 MiB, or more as a blob.
 ///
 /// # Errors
 ///
@@ -215,12 +240,14 @@ pub fn send(request: &Request) -> Result<Response, HttpError> {
         timeout_ms: request
             .timeout
             .map(|t| u32::try_from(t.as_millis()).unwrap_or(u32::MAX)),
+        body_blob: request.body_blob.map(|b| p::BlobId(b.0)),
     };
     match bulkhead_native::app::Ctx::current().http(asked) {
         Ok(r) => Ok(Response {
             status: r.status,
             headers: r.headers.into_iter().map(|(n, v)| (n, v.0)).collect(),
             body: r.body.0,
+            body_blob: r.body_blob.map(|b| BlobId(b.0)),
         }),
         Err(e) => Err(match e {
             p::HttpError::Denied => HttpError::Denied,

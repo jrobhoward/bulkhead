@@ -1057,7 +1057,9 @@ pub struct EgressBinding {
     #[serde(default = "yes")]
     pub traceparent: bool,
     /// The largest response body an app's request reads (ROADMAP DA4); a
-    /// larger one fails the request. At most 16 MiB, a frame's body.
+    /// larger one fails the request. Over 16 MiB, a frame's body, only an
+    /// app that declares `bulkhead:blobs` gets one, as a blob (ROADMAP
+    /// BL2), within `[blobs] max_blob`.
     #[serde(default = "default_egress_max_body")]
     pub max_response_body: ByteSize,
     /// Each egress driver's worker threads (ROADMAP DA4b), 1 to 16, each a
@@ -1954,11 +1956,9 @@ impl NodeConfig {
                 "node config: egress.max_concurrent must be more than 0".into(),
             ));
         }
-        let body = e.max_response_body.bytes();
-        if body == 0 || body > ByteSize::mib(16).bytes() {
+        if e.max_response_body.bytes() == 0 {
             return Err(NodeError::Invalid(
-                "node config: egress.max_response_body must be more than 0 and at most 16MiB"
-                    .into(),
+                "node config: egress.max_response_body must be more than 0".into(),
             ));
         }
         Ok(())

@@ -24,4 +24,8 @@ pub struct EgressRequest {
     pub first_byte_ms: u64,
     /// The longest wait between two chunks of its body.
     pub between_ms: u64,
+    /// Whether the app takes a response body over 16 MiB as a blob (it
+    /// declares `bulkhead:blobs`, ROADMAP BL2).
+    #[serde(default)]
+    pub blobs: bool,
 }

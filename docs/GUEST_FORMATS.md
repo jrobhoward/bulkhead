@@ -44,7 +44,8 @@ The node's HTTP ingress sends each request on an app's routes as a call: content
 | `path` | text | Without the query |
 | `query` | text or null | After the `?`, without it; null when there is none |
 | `headers` | array of `[name, value]` text pairs | Names in lower case, in the order received; a repeated header appears once per value; a value that is not UTF-8 has its invalid bytes replaced |
-| `body` | bytes | Up to the route's `max_body` |
+| `body` | bytes | Up to the route's `max_body`; empty when `body_blob` carries it |
+| `body_blob` | unsigned | Only for a body over 16 MiB, to an app that declares `bulkhead:blobs` (ROADMAP BL2): a blob shared with the app, which releases it once read; the ingress frees it at the route's timeout otherwise. The ingress makes one only for a request with a `content-length`; a body past 16 MiB without one is answered `411` |
 | `key` | text | Only when the route has a `hash_header`: that header's value, for `instances.routing = "hash:key"` |
 | `client_cert` | map | Only when the listener has `client_ca` and the client gave a certificate the ingress verified (ROADMAP DA2b): `sha256`, text, the lowercase hex SHA-256 of `der`; `der`, bytes, the leaf certificate. The ingress parses no more of it than verifying it does; an app that needs the subject parses `der` itself |
 
@@ -85,6 +86,7 @@ The app answers from `handle-call`, now or later with `process.reply`. A reply w
 | `status` | unsigned | The status code; 200 when missing |
 | `headers` | array of `[name, value]` text pairs | Optional |
 | `body` | bytes | Optional, empty when missing |
+| `body_blob` | unsigned | Optional: a body over 16 MiB (ROADMAP BL2), a sealed blob of the app's shared with the ingress by `blob::share_caller`; the ingress sends it from a mapping and releases it, so the app may release its own hold before replying (`http::Response::blob` does both) |
 
 ```text
 {"status": 201, "headers": [["content-type", "text/plain"]], "body": h'6f6b'}
@@ -151,10 +153,10 @@ The JSON objects' keys come in any order.
 `tag` is the unsigned 64-bit tag passed to `notify`.
 
 ```json routes
-{"routes": [{"app": "shop", "host": null, "path_prefix": "/shop", "hash_header": "x-customer", "max_body": 1048576, "timeout_ms": 30000}]}
+{"routes": [{"app": "shop", "host": null, "path_prefix": "/shop", "hash_header": "x-customer", "max_body": 1048576, "timeout_ms": 30000, "blobs": true}]}
 ```
 
-`routes` is the whole table, every app's routes, ordered by app: the routes the node's ingress serves, so a driver serving HTTP routes and limits requests as the ingress does and calls the app by name (`call_app`). The node's own ingress driver, `bulkhead-ingress`, is such a driver (ROADMAP DA2). `host` and `hash_header` are `null` when unset; `max_body` is bytes and `timeout_ms` milliseconds. The Rust SDK reads it as `bulkhead_sdk::http::Routes`, whose `pick` matches a request as the ingress does.
+`routes` is the whole table, every app's routes, ordered by app: the routes the node's ingress serves, so a driver serving HTTP routes and limits requests as the ingress does and calls the app by name (`call_app`). The node's own ingress driver, `bulkhead-ingress`, is such a driver (ROADMAP DA2). `host` and `hash_header` are `null` when unset; `max_body` is bytes and `timeout_ms` milliseconds; `blobs` says whether the app declares `bulkhead:blobs`, so a body over 16 MiB passes as a blob (ROADMAP BL2; missing from an older node's table, read as false). The Rust SDK reads it as `bulkhead_sdk::http::Routes`, whose `pick` matches a request as the ingress does.
 
 ## Modbus updates
 

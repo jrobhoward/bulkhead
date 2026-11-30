@@ -329,6 +329,13 @@ impl Capabilities {
         }
         if let Some(s) = &self.http_incoming {
             v.at(Capability::HttpIncoming.key(), |v| s.validate(v));
+            // A body over a message's 16 MiB passes as a blob (ROADMAP BL2).
+            if s.max_body.is_some_and(|b| b.bytes() > IN_FRAME) && self.blobs.is_none() {
+                v.error_at(
+                    format!("{}.max_body", Capability::HttpIncoming.key()),
+                    "over 16 MiB needs bulkhead:blobs: a larger body passes as a blob",
+                );
+            }
         }
         if let Some(s) = &self.sockets {
             v.at(Capability::Sockets.key(), |v| s.validate(v));
@@ -607,6 +614,11 @@ impl HttpOutgoingScope {
     }
 }
 
+/// The largest HTTP body that travels in a message, as
+/// `bulkhead_native::protocol::IN_FRAME`: a larger one passes as a blob
+/// (ROADMAP BL2).
+pub const IN_FRAME: u64 = 16 << 20;
+
 /// Scope of `bulkhead:http-routes`: the routes the node's HTTP
 /// ingress sends to the app, each request as a call.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -614,8 +626,9 @@ impl HttpOutgoingScope {
 pub struct HttpIncomingScope {
     /// Requests routed to the app.
     pub routes: Vec<Route>,
-    /// Largest request body accepted (default 1 MiB, and never more than
-    /// `limits.message_max_bytes` allows).
+    /// Largest request body accepted (default 1 MiB). Up to 16 MiB it
+    /// travels in the call, within `limits.message_max_bytes`; over it,
+    /// which needs `bulkhead:blobs`, as a blob (ROADMAP BL2).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_body: Option<ByteSize>,
     /// Time a request may wait for the app's reply before the client gets

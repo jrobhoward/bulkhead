@@ -44,6 +44,14 @@ pub(crate) struct ProcessContext {
     pub(crate) stats: Arc<AppStats>,
 }
 
+/// A caller waiting on a reply: where the reply goes, and the caller's pid
+/// if it is an instance (for `BlobRequest::ShareCaller`, ROADMAP BL2).
+#[derive(Debug)]
+pub(crate) struct Waiting {
+    reply: oneshot::Sender<Envelope>,
+    from: Option<Pid>,
+}
+
 /// The node's state for one instance. Public only as the opaque
 /// [`StoreData`](crate::services::StoreData) extensions take.
 pub struct InstanceState {
@@ -55,9 +63,9 @@ pub struct InstanceState {
     /// `handle-call` runs, so `process.reply` works during the callback, and
     /// moved to `pending` if it returns `noreply`. Most calls never touch the
     /// map (ROADMAP B12).
-    current: Option<(u64, oneshot::Sender<Envelope>)>,
+    current: Option<(u64, Waiting)>,
     /// Callers waiting on a reply after a `noreply`, by call reference.
-    pub(crate) pending: HashMap<u64, oneshot::Sender<Envelope>>,
+    pub(crate) pending: HashMap<u64, Waiting>,
     /// The trace of the message the current callback handles, if traced
     /// (ROADMAP O1): what the callback sends joins it (`crate::trace`).
     pub(crate) trace: Option<crate::message::Trace>,
@@ -199,8 +207,27 @@ impl InstanceState {
 
     /// Remember the caller of the call about to be handled until its reply
     /// is sent.
-    pub(crate) fn await_reply(&mut self, call_ref: u64, reply: oneshot::Sender<Envelope>) {
-        self.current = Some((call_ref, reply));
+    pub(crate) fn await_reply(
+        &mut self,
+        call_ref: u64,
+        reply: oneshot::Sender<Envelope>,
+        from: Option<Pid>,
+    ) {
+        self.current = Some((call_ref, Waiting { reply, from }));
+    }
+
+    /// The caller of `call_ref`, while it waits on its reply: `Some(pid)`
+    /// for an instance, `Some(None)` for the host; `None` once answered or
+    /// for a call this instance never had (ROADMAP BL2).
+    pub(crate) fn caller(&self, call_ref: u64) -> Option<Option<Pid>> {
+        match &self.current {
+            Some((r, waiting)) if *r == call_ref => Some(waiting.from),
+            _ => self
+                .pending
+                .get(&call_ref)
+                .filter(|w| !w.reply.is_closed())
+                .map(|w| w.from),
+        }
     }
 
     /// The caller waiting on `call_ref`'s reply, if it has not been answered
@@ -208,10 +235,10 @@ impl InstanceState {
     /// the caller is woken by the reply.
     pub(crate) fn take_reply(&mut self, call_ref: u64) -> Option<oneshot::Sender<Envelope>> {
         let waiting = match self.current.take() {
-            Some((r, waiting)) if r == call_ref => Some(waiting),
+            Some((r, waiting)) if r == call_ref => Some(waiting.reply),
             other => {
                 self.current = other;
-                self.pending.remove(&call_ref)
+                self.pending.remove(&call_ref).map(|w| w.reply)
             }
         };
         if waiting.is_some() {
@@ -225,7 +252,7 @@ impl InstanceState {
     /// app that never answers does not leak them.
     pub(crate) fn defer_reply(&mut self) {
         if let Some((call_ref, waiting)) = self.current.take() {
-            self.pending.retain(|_, waiting| !waiting.is_closed());
+            self.pending.retain(|_, waiting| !waiting.reply.is_closed());
             self.pending.insert(call_ref, waiting);
         }
     }

@@ -258,6 +258,33 @@ pub(crate) fn share_with(ask: Ask<'_>, id: BlobId, app: &str) -> Result<(), Blob
     })?)
 }
 
+/// Let the app of the caller waiting on `call` open blob `id`, which
+/// this app wrote and sealed (ROADMAP BL2): a reply's body over 16 MiB,
+/// such as an HTTP response's ([`crate::http::Response::blob`] does it).
+/// The messaging ACLs do not apply, as they do not to the reply itself;
+/// the call must still be unanswered, and the caller an instance on this
+/// node.
+///
+/// # Errors
+///
+/// [`BlobError::NotFound`] for a call already answered or a blob freed,
+/// [`BlobError::AccessDenied`] for a caller that is not an instance on
+/// this node or a blob of another app, [`BlobError::NotSealed`].
+pub fn share_caller(id: BlobId, call: crate::CallRef) -> Result<(), BlobError> {
+    share_caller_with(&mut callback, id, call)
+}
+
+pub(crate) fn share_caller_with(
+    ask: Ask<'_>,
+    id: BlobId,
+    call: crate::CallRef,
+) -> Result<(), BlobError> {
+    unit(ask(p::BlobRequest::ShareCaller {
+        id: p::BlobId(id.0),
+        call_ref: call.0,
+    })?)
+}
+
 /// This app is done with blob `id`.
 ///
 /// # Errors

@@ -62,6 +62,9 @@ pub struct EgressSpec {
     pub methods: Vec<String>,
     /// Requests in flight at once; `None` for node config's default.
     pub max_concurrent: Option<u32>,
+    /// Whether the app declares `bulkhead:blobs`, so a response body over
+    /// 16 MiB reaches it as a blob (ROADMAP BL2).
+    pub blobs: bool,
 }
 
 impl EgressSpec {
@@ -391,6 +394,7 @@ impl Service for Egress {
                 allow: s.allow.clone(),
                 methods: s.methods.clone(),
                 max_concurrent: s.max_concurrent,
+                blobs: manifest.capabilities.blobs.is_some(),
             })
             .unwrap_or_default()
     }
@@ -470,6 +474,7 @@ mod hooks {
         request: p::HttpRequest,
         first_byte_ms: u64,
         between_ms: u64,
+        blobs: bool,
     }
 
     /// The filter for one instance.
@@ -479,6 +484,8 @@ mod hooks {
         driver: String,
         allow: Vec<Allow>,
         methods: Vec<String>,
+        /// Whether the app takes response bodies over 16 MiB as blobs.
+        blobs: bool,
         limit: Arc<Semaphore>,
         shared: Arc<Shared>,
         stats: Arc<AppStats>,
@@ -524,6 +531,7 @@ mod hooks {
                 app,
                 allow,
                 methods: spec.methods.clone(),
+                blobs: spec.blobs,
                 limit,
                 shared: shared.clone(),
             }
@@ -595,6 +603,17 @@ mod hooks {
                 self.stats.egress(LIMITED);
                 return Err(p::HttpError::Limited);
             };
+            // A body in a blob (ROADMAP BL2): the driver may open it while
+            // the request is out.
+            let lent = request.body_blob;
+            if let Some(id) = lent {
+                if !request.body.0.is_empty() {
+                    return Err(p::HttpError::Invalid("a body and a body_blob both".into()));
+                }
+                self.blobs()?
+                    .lend(id, &self.app, &self.driver)
+                    .map_err(|e| p::HttpError::Invalid(format!("body_blob: {e:?}")))?;
+            }
             let config = &self.shared.config;
             let asked = request
                 .timeout_ms
@@ -609,6 +628,7 @@ mod hooks {
                 request,
                 first_byte_ms: ms(first_byte),
                 between_ms: ms(between),
+                blobs: self.blobs,
             };
             // Longer than the driver may take: a connect, the headers, and
             // a wait per chunk of the largest body.
@@ -617,7 +637,7 @@ mod hooks {
             let backstop =
                 config.connect_timeout + first_byte + between.saturating_mul(chunks.max(1));
             let mut cbor = Vec::new();
-            let response = match ciborium::into_writer(&body, &mut cbor) {
+            let mut response = match ciborium::into_writer(&body, &mut cbor) {
                 Ok(()) => {
                     let msg = Envelope {
                         content_type: "application/cbor".into(),
@@ -629,9 +649,36 @@ mod hooks {
                 }
                 Err(e) => Err(p::HttpError::Other(format!("request: {e}"))),
             };
+            if let Some(id) = lent
+                && let Ok(blobs) = self.blobs()
+            {
+                blobs.release_for(id, &self.driver);
+            }
+            if let Ok(r) = &response
+                && let Some(id) = r.body_blob
+            {
+                // The driver's blob becomes the app's to read and release.
+                response = self
+                    .blobs()
+                    .and_then(|b| {
+                        b.hand(id, &self.driver, &self.app)
+                            .map_err(|e| p::HttpError::Other(format!("response body: {e:?}")))
+                    })
+                    .and(response);
+            }
             self.stats
                 .egress(if response.is_ok() { SENT } else { FAILED });
             response
+        }
+
+        /// The node's blobs (ROADMAP BL2).
+        fn blobs(&self) -> Result<Arc<crate::services::blobs::Shared>, p::HttpError> {
+            self.shared
+                .rt
+                .get()
+                .and_then(std::sync::Weak::upgrade)
+                .map(|rt| rt.services.blobs().clone())
+                .ok_or_else(|| p::HttpError::Other("the runtime is stopping".into()))
         }
 
         /// `msg` to the app's driver, and its answer. While the driver is

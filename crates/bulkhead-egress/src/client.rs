@@ -204,10 +204,10 @@ impl Pool {
         })
     }
 
-    /// Send `request` and read its whole response: its headers within
-    /// `first_byte`, each body chunk within `between` of the last, the
-    /// body up to the pool's cap. Hop-by-hop headers and `host` are
-    /// neither sent nor answered.
+    /// Send `request` and read its whole response into memory: its
+    /// headers within `first_byte`, each body chunk within `between` of
+    /// the last, the body up to the pool's cap and 16 MiB. Hop-by-hop
+    /// headers and `host` are neither sent nor answered.
     ///
     /// # Errors
     ///
@@ -215,51 +215,140 @@ impl Pool {
     /// failed.
     pub async fn send(
         &self,
-        request: HttpRequest,
+        mut request: HttpRequest,
         first_byte: Duration,
         between: Duration,
     ) -> Result<HttpResponse, HttpError> {
-        let request = build(request)?;
-        let read = async {
-            let response = tokio::time::timeout(first_byte, self.client.request(request))
-                .await
-                .map_err(|_| Error::ConnectionReadTimeout)?
-                .map_err(|e| classify(&e))?;
-            let status = response.status().as_u16();
-            let headers = response
-                .headers()
-                .iter()
-                .filter(|(n, _)| !forbidden(n))
-                .map(|(n, v)| (n.as_str().to_string(), p::Bytes(v.as_bytes().to_vec())))
-                .collect();
-            // One buffer for the declared length (within `max_body`), so a
-            // large body is copied once (ROADMAP PF1).
-            let declared = response
-                .headers()
-                .get(hyper::header::CONTENT_LENGTH)
-                .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
-                .map_or(0, |n| n.min(self.max_body));
-            let mut body = Timed {
+        let body = Bytes::from(std::mem::take(&mut request.body.0));
+        let head = self.head(request, body, first_byte, between).await?;
+        let (status, headers) = (head.status, head.headers.clone());
+        let bytes = self.read(head, p::IN_FRAME).await?;
+        Ok(HttpResponse {
+            status,
+            headers,
+            body: p::Bytes(bytes),
+            body_blob: None,
+        })
+    }
+
+    /// Send `request` with `body` (its own body, or a blob's bytes, ROADMAP
+    /// BL2) and wait for the response's headers, within `first_byte`; its
+    /// body is read with [`Pool::read`] or [`Pool::read_into`], each chunk
+    /// within `between` of the last.
+    ///
+    /// # Errors
+    ///
+    /// The request is not valid HTTP ([`HttpError::Invalid`]), or why it
+    /// failed.
+    pub async fn head(
+        &self,
+        request: HttpRequest,
+        body: Bytes,
+        first_byte: Duration,
+        between: Duration,
+    ) -> Result<Head, HttpError> {
+        let request = build(request, body)?;
+        let response = tokio::time::timeout(first_byte, self.client.request(request))
+            .await
+            .map_err(|_| self.app_error(&Error::ConnectionReadTimeout))?
+            .map_err(|e| self.app_error(&classify(&e)))?;
+        let status = response.status().as_u16();
+        let headers = response
+            .headers()
+            .iter()
+            .filter(|(n, _)| !forbidden(n))
+            .map(|(n, v)| (n.as_str().to_string(), p::Bytes(v.as_bytes().to_vec())))
+            .collect();
+        let declared = response
+            .headers()
+            .get(hyper::header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+        Ok(Head {
+            status,
+            headers,
+            declared,
+            body: Timed {
                 inner: response.into_body(),
                 between,
                 sleep: Box::pin(tokio::time::sleep(between)),
-            };
-            let mut bytes = Vec::with_capacity(usize::try_from(declared).unwrap_or(0));
+            },
+        })
+    }
+
+    /// How to read a response body of `declared` length: in memory, into
+    /// a blob for an app that takes one (ROADMAP BL2), or not at all.
+    #[must_use]
+    pub fn plan(&self, declared: Option<u64>, blobs: bool) -> Plan {
+        plan(declared, self.max_body, blobs)
+    }
+
+    /// The body of `head` into one buffer, made for the declared length
+    /// (within the cap) so a large body is copied once (ROADMAP PF1), up
+    /// to the pool's cap and `limit`.
+    ///
+    /// # Errors
+    ///
+    /// A chunk was late, the connection failed, or the body is over the
+    /// cap.
+    pub async fn read(&self, head: Head, limit: u64) -> Result<Vec<u8>, HttpError> {
+        let cap = self.max_body.min(limit);
+        let declared = head.declared.map_or(0, |n| n.min(cap));
+        let mut body = head.body;
+        let mut bytes = Vec::with_capacity(usize::try_from(declared).unwrap_or(0));
+        let read = async {
             while let Some(frame) = body.frame().await {
                 if let Ok(data) = frame?.into_data() {
-                    if (bytes.len() + data.len()) as u64 > self.max_body {
+                    if (bytes.len() + data.len()) as u64 > cap {
                         return Err(Error::HttpResponseBodySize);
                     }
                     bytes.extend_from_slice(&data);
                 }
             }
-            Ok(HttpResponse {
-                status,
-                headers,
-                body: p::Bytes(bytes),
-            })
+            Ok(())
         };
-        read.await.map_err(|e| self.app_error(&e))
+        match read.await {
+            Ok(()) => Ok(bytes),
+            Err(Error::HttpResponseBodySize) => {
+                Err(HttpError::Other(format!("response body over {cap} bytes")))
+            }
+            Err(e) => Err(self.app_error(&e)),
+        }
+    }
+
+    /// The body of `head`, of its declared `len` bytes, written into
+    /// `file` (a blob's, ROADMAP BL2) as it arrives.
+    ///
+    /// # Errors
+    ///
+    /// A chunk was late, the connection failed, the write failed, or the
+    /// body is not `len` bytes.
+    pub async fn read_into(
+        &self,
+        head: Head,
+        file: &std::fs::File,
+        len: u64,
+    ) -> Result<(), HttpError> {
+        use std::os::unix::fs::FileExt;
+        let mut body = head.body;
+        let mut at = 0u64;
+        while let Some(frame) = body.frame().await {
+            let frame = frame.map_err(|e| self.app_error(&e))?;
+            if let Ok(data) = frame.into_data() {
+                if at + data.len() as u64 > len {
+                    return Err(HttpError::Other("response body over its length".into()));
+                }
+                file.write_all_at(&data, at)
+                    .map_err(|e| HttpError::Other(format!("response blob: {e}")))?;
+                at += data.len() as u64;
+            }
+        }
+        if at == len {
+            Ok(())
+        } else {
+            Err(HttpError::Other(
+                "response body shorter than its length".into(),
+            ))
+        }
     }
 
     /// `e` as the app's error.
@@ -281,8 +370,58 @@ impl Pool {
     }
 }
 
-/// The app's request as hyper's, refusing forbidden headers.
-fn build(request: HttpRequest) -> Result<hyper::Request<HttpBody>, HttpError> {
+/// A response's status and headers, and its body to read.
+pub struct Head {
+    /// The status code.
+    pub status: u16,
+    /// Its headers, hop-by-hop ones and `host` left out.
+    pub headers: Vec<(String, p::Bytes)>,
+    /// Its `content-length`, if it gave one.
+    pub declared: Option<u64>,
+    body: Timed,
+}
+
+impl std::fmt::Debug for Head {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Head")
+            .field("status", &self.status)
+            .field("declared", &self.declared)
+            .finish_non_exhaustive()
+    }
+}
+
+/// How a response body is read ([`plan`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Plan {
+    /// Into memory, up to this many bytes.
+    Memory(u64),
+    /// Into a blob of this many bytes (ROADMAP BL2).
+    Blob(u64),
+    /// Not read: the request fails with this.
+    Refuse(HttpError),
+}
+
+/// How to read a response body of `declared` length, with the pool's cap
+/// `max_body`, for an app that takes blobs or not (ROADMAP BL2): over 16
+/// MiB with a length, into a blob for an app that takes one; over the cap,
+/// or over 16 MiB for one that does not, refused at once; else into
+/// memory, up to the cap and 16 MiB.
+#[must_use]
+pub fn plan(declared: Option<u64>, max_body: u64, blobs: bool) -> Plan {
+    match declared {
+        Some(n) if n > max_body => Plan::Refuse(HttpError::Other(format!(
+            "response body over {max_body} bytes"
+        ))),
+        Some(n) if n > p::IN_FRAME && blobs => Plan::Blob(n),
+        Some(n) if n > p::IN_FRAME => Plan::Refuse(HttpError::Other(format!(
+            "response body of {n} bytes: over 16 MiB needs bulkhead:blobs"
+        ))),
+        _ => Plan::Memory(max_body.min(p::IN_FRAME)),
+    }
+}
+
+/// The app's request as hyper's with `body`, refusing forbidden headers.
+fn build(request: HttpRequest, body: Bytes) -> Result<hyper::Request<HttpBody>, HttpError> {
     let invalid =
         |what: &str, e: &dyn std::fmt::Display| HttpError::Invalid(format!("{what}: {e}"));
     let method =
@@ -298,7 +437,7 @@ fn build(request: HttpRequest) -> Result<hyper::Request<HttpBody>, HttpError> {
             hyper::header::HeaderValue::from_bytes(&value.0).map_err(|e| invalid("header", &e))?;
         builder = builder.header(name, value);
     }
-    let body: HttpBody = http_body_util::Full::new(Bytes::from(request.body.0))
+    let body: HttpBody = http_body_util::Full::new(body)
         .map_err(|never| match never {})
         .boxed_unsync();
     builder.body(body).map_err(|e| invalid("request", &e))
@@ -419,3 +558,7 @@ impl Body for Timed {
         self.inner.size_hint()
     }
 }
+
+#[cfg(test)]
+#[path = "client_tests.rs"]
+mod client_tests;

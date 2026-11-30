@@ -193,6 +193,7 @@ pub fn get(url: &str) -> HttpRequest {
         headers: vec![],
         body: p::Bytes(vec![]),
         timeout_ms: None,
+        body_blob: None,
     }
 }
 
@@ -208,6 +209,7 @@ impl Served {
             request,
             first_byte_ms: u64::try_from(first_byte.as_millis()).unwrap(),
             between_ms: u64::try_from(between.as_millis()).unwrap(),
+            blobs: false,
         };
         let mut body = Vec::new();
         ciborium::into_writer(&req, &mut body).unwrap();

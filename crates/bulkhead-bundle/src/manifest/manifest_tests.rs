@@ -280,6 +280,19 @@ fn AppSpec____memory_max_above_4_gib____accepted() {
 }
 
 #[test]
+fn AppSpec____max_body_over_16_mib_with_blobs____accepted() {
+    let spec: AppSpec = serde_json::from_value(json!({ "capabilities": {
+        "bulkhead:http-routes": { "routes": [{ "path_prefix": "/" }], "max_body": "1GiB" },
+        "bulkhead:blobs": {},
+    } }))
+    .unwrap();
+
+    let result = spec.validate();
+
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
 fn AppSpec____a_volume_with_a_quota____accepted_for_the_node_to_judge() {
     let spec: AppSpec = serde_json::from_value(json!({ "capabilities": { "bulkhead:files": {
         "preopens": { "/data": { "volume": "data", "mode": "rw", "quota": "10GiB" } }
@@ -337,6 +350,7 @@ fn AppSpec____a_volume_with_a_quota____accepted_for_the_node_to_judge() {
 #[case(json!({ "capabilities": { "bulkhead:http-routes": { "routes": [] } } }), "capabilities.bulkhead:http-routes.routes")]
 #[case(json!({ "capabilities": { "bulkhead:http-routes": { "routes": [{ "path_prefix": "/", "hash_header": "x tenant" }] } } }), "capabilities.bulkhead:http-routes.routes[0].hash_header")]
 #[case(json!({ "capabilities": { "bulkhead:http-routes": { "routes": [{ "path_prefix": "/" }], "timeout_ms": 0 } } }), "capabilities.bulkhead:http-routes.timeout_ms")]
+#[case(json!({ "capabilities": { "bulkhead:http-routes": { "routes": [{ "path_prefix": "/" }], "max_body": "17MiB" } } }), "capabilities.bulkhead:http-routes.max_body")]
 #[case(json!({ "capabilities": { "bulkhead:logging": { "rate_limit_per_sec": 0 } } }), "capabilities.bulkhead:logging.rate_limit_per_sec")]
 #[case(json!({ "api": { "messages": [{ "name": "ping", "pattern": "cast", "response_schema": "s.json" }] } }), "api.messages[0].response_schema")]
 #[case(json!({ "api": { "messages": [{ "name": "a", "pattern": "call" }, { "name": "a", "pattern": "cast" }] } }), "api.messages[1].name")]

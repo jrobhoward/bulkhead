@@ -23,13 +23,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use bulkhead_native::protocol::{HttpError, MetricKind};
+use bulkhead_native::protocol::{self as p, HttpError, HttpResponse, MetricKind};
 use bulkhead_native::sender::Sender;
 use bulkhead_native::sender_async::AsyncSender;
 use bulkhead_sdk::{App, CallRef, Ctx, Envelope, Reply};
+use bytes::Bytes;
 use tokio::sync::mpsc;
 
-use crate::client::{Connector, Pool, Wanted};
+use crate::client::{Connector, Head, Plan, Pool, Wanted};
 use crate::config::Config;
 use crate::request::{Answer, EGRESS_SCHEMA, EgressRequest};
 
@@ -205,6 +206,100 @@ pub fn answer_envelope(answer: &Answer) -> Envelope {
     }
 }
 
+/// Send one request: its body from the app's blob when it names one, and
+/// a response body over 16 MiB with a length into a new blob for an app
+/// that takes one, sealed for the node to hand to the app (ROADMAP BL2).
+async fn send(pool: &Pool, sender: &AsyncSender, job: EgressRequest) -> Answer {
+    let EgressRequest {
+        mut request,
+        first_byte_ms,
+        between_ms,
+        blobs,
+    } = job;
+    let body = match request.body_blob.take() {
+        Some(id) => blob_bytes(sender, id).await?,
+        None => Bytes::from(std::mem::take(&mut request.body.0)),
+    };
+    let first_byte = Duration::from_millis(first_byte_ms);
+    let between = Duration::from_millis(between_ms);
+    let head = pool.head(request, body, first_byte, between).await?;
+    let (status, headers) = (head.status, head.headers.clone());
+    let (body, body_blob) = match pool.plan(head.declared, blobs) {
+        Plan::Refuse(e) => return Err(e),
+        Plan::Memory(limit) => (pool.read(head, limit).await?, None),
+        Plan::Blob(len) => (Vec::new(), Some(read_blob(pool, sender, head, len).await?)),
+    };
+    Ok(HttpResponse {
+        status,
+        headers,
+        body: p::Bytes(body),
+        body_blob,
+    })
+}
+
+/// The bytes of blob `id`, the app's request body, which the node let
+/// this driver open (ROADMAP BL2): mapped, so not copied.
+async fn blob_bytes(sender: &AsyncSender, id: p::BlobId) -> Result<Bytes, HttpError> {
+    let unreadable =
+        |why: &dyn std::fmt::Debug| HttpError::Other(format!("request body blob: {why:?}"));
+    let fd = match sender.blob(p::BlobRequest::Open { id }).await {
+        Ok(p::BlobAnswer::Opened { fd, .. }) => {
+            bulkhead_native::app::take_fd(fd).map_err(|e| unreadable(&e))?
+        }
+        Ok(other) => return Err(unreadable(&other)),
+        Err(e) => return Err(unreadable(&e)),
+    };
+    let mapped = bulkhead_native::channel::Mapped::open(&fd).map_err(|e| unreadable(&e))?;
+    Ok(Bytes::from_owner(MappedBody(mapped)))
+}
+
+/// A blob's mapping as a request body.
+struct MappedBody(bulkhead_native::channel::Mapped);
+
+impl AsRef<[u8]> for MappedBody {
+    fn as_ref(&self) -> &[u8] {
+        self.0.bytes()
+    }
+}
+
+/// A response body of `len` bytes read into a new blob and sealed; freed
+/// again if it could not be filled.
+async fn read_blob(
+    pool: &Pool,
+    sender: &AsyncSender,
+    head: Head,
+    len: u64,
+) -> Result<p::BlobId, HttpError> {
+    let failed =
+        |why: &dyn std::fmt::Debug| HttpError::Other(format!("response body blob: {why:?}"));
+    let (id, fd) = match sender.blob(p::BlobRequest::Create { size: len }).await {
+        Ok(p::BlobAnswer::Created { id, fd }) => (id, fd),
+        Ok(other) => return Err(failed(&other)),
+        Err(e) => return Err(failed(&e)),
+    };
+    let filled = match bulkhead_native::app::take_fd(fd) {
+        Ok(fd) => {
+            let file = std::fs::File::from(fd);
+            pool.read_into(head, &file, len).await
+        }
+        Err(e) => Err(failed(&e)),
+    };
+    let sealed = match filled {
+        Ok(()) => sender
+            .blob(p::BlobRequest::Seal { id, ttl_ms: 0 })
+            .await
+            .map_err(|e| failed(&e)),
+        Err(e) => Err(e),
+    };
+    match sealed {
+        Ok(_) => Ok(id),
+        Err(e) => {
+            let _ = sender.blob(p::BlobRequest::Release { id }).await;
+            Err(e)
+        }
+    }
+}
+
 /// A worker thread: its share of the requests on its own runtime. A sender
 /// that cannot become async ends the process, and the node restarts it.
 fn worker(start: Start) {
@@ -258,18 +353,7 @@ async fn run(start: Start) {
     while let Some(job) = jobs.recv().await {
         let (sender, pool, in_flight) = (sender.clone(), pool.clone(), in_flight.clone());
         tokio::task::spawn_local(async move {
-            let EgressRequest {
-                request,
-                first_byte_ms,
-                between_ms,
-            } = job.request;
-            let answer = pool
-                .send(
-                    request,
-                    Duration::from_millis(first_byte_ms),
-                    Duration::from_millis(between_ms),
-                )
-                .await;
+            let answer = send(&pool, &sender, job.request).await;
             // Before the answer, so the node's next request sees it.
             in_flight.fetch_sub(1, Ordering::Relaxed);
             sender

@@ -674,7 +674,9 @@ impl Fixture {
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             "blob-create" | "blob-fill" | "blob-map" | "blob-unmap" | "blob-seal"
             | "blob-share" | "blob-open" | "blob-reread" | "blob-release" | "blob-try"
-            | "blob-drop" | "sender-blob" => self.blobs.command(ctx, verb, rest),
+            | "blob-drop" | "sender-blob" | "blob-for-caller" => {
+                self.blobs.command(ctx, call, verb, rest)
+            }
             "kill" => {
                 let target: i32 = rest.parse().unwrap_or(0);
                 // SAFETY: `kill` takes no pointers; any pid and signal 0
@@ -783,6 +785,12 @@ impl App for Fixture {
         } else {
             String::from_utf8_lossy(&msg.body).into_owned()
         };
+        // Answered by a thread of its own, so not in `run` (ROADMAP BL2).
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        if let Some(rest) = command.strip_prefix("sender-blob-for-caller ") {
+            let (size, body) = rest.split_once(' ').unwrap_or((rest, ""));
+            return crate::blobs::for_caller_from_sender(ctx, call, size, body).map(text);
+        }
         self.run(ctx, call, &command).map(text)
     }
 

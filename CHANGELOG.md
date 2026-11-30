@@ -912,6 +912,22 @@ All notable changes are recorded here. The format follows
 
 ### Added
 
+- HTTP bodies over 16 MiB (ROADMAP BL2), for apps that declare
+  `bulkhead:blobs`: the ingress driver writes a request body with a length
+  into a blob shared with the app as it arrives (the request's
+  `body_blob`; `http::Request::body_reader` and `release_body` in the
+  SDK), and sends a reply's blob body (`http::Response::blob`) from its
+  mapping. A route's `max_body` over 16 MiB needs `bulkhead:blobs`; a body
+  past 16 MiB without a length is answered 411. A new blob request,
+  `ShareCaller` (`blob::share_caller`), shares a blob with the app whose
+  call an instance answers, outside the messaging ACLs as a reply is.
+  Through HTTP egress the same: a request's body may be a blob the app
+  holds (`http_client::Request::body_blob`), which the node lets the app's
+  egress driver read, and a response body over 16 MiB with a length comes
+  back in a blob the node hands to the app (`http_client::Response`'s
+  `body_blob`); `[egress] max_response_body` may now be over 16 MiB. The
+  ingress and egress drivers' blobs count up to `[blobs] max_bytes`.
+
 - Typed Modbus values (ROADMAP DA5b): a device's
   `[extensions."bulkhead-modbus:modbus".devices.<d>.tags.<name>]` reads
   a value from polled registers or bits (`type` `u16`, `i16`, `u32`,

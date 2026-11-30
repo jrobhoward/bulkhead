@@ -438,6 +438,20 @@ impl SenderBlobs<'_> {
         crate::blob::share_with(&mut |r| (self.0).0.blob(r), id, app)
     }
 
+    /// As [`crate::blob::share_caller`]: from a thread answering a call
+    /// its callback left waiting (`Reply::Later`).
+    ///
+    /// # Errors
+    ///
+    /// As there.
+    pub fn share_caller(
+        &mut self,
+        id: crate::blob::BlobId,
+        call: crate::CallRef,
+    ) -> Result<(), crate::blob::BlobError> {
+        crate::blob::share_caller_with(&mut |r| (self.0).0.blob(r), id, call)
+    }
+
     /// As [`crate::blob::open`].
     ///
     /// # Errors

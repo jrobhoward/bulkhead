@@ -11,6 +11,7 @@ fn route(host: Option<&str>, prefix: &str) -> HttpRoute {
         hash_header: None,
         max_body: 1024,
         timeout: DEFAULT_TIMEOUT,
+        blobs: false,
     }
 }
 
@@ -93,6 +94,7 @@ fn routes_json____documented_example____same_table() {
             hash_header: Some("x-customer".into()),
             max_body: 1_048_576,
             timeout: Duration::from_secs(30),
+            blobs: true,
         }],
     )]);
 

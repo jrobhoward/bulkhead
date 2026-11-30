@@ -37,6 +37,8 @@ pub(crate) enum Message {
     Call {
         msg: Envelope,
         reply: oneshot::Sender<Envelope>,
+        /// The caller, if an instance (ROADMAP BL2).
+        from: Option<Pid>,
     },
     Cast(Envelope),
     Info(Info),
@@ -69,6 +71,12 @@ enum Op {
     /// sender channels (ROADMAP AP1b): handled between callbacks, so after
     /// the callback that left the call waiting.
     Reply { call_ref: u64, msg: Envelope },
+    /// Who waits on `call_ref` (`InstanceState::caller`), for a sender
+    /// channel's `BlobRequest::ShareCaller` (ROADMAP BL2).
+    Caller {
+        call_ref: u64,
+        reply: oneshot::Sender<Option<Option<Pid>>>,
+    },
 }
 
 /// Why reading an instance's state failed.
@@ -460,15 +468,23 @@ impl InstanceHandle {
     ) -> Result<Envelope, CallError> {
         let to = self.pid();
         let call = probe::call_start(from, to, msg.body.len());
-        let result = self.send_call(msg, timeout).await;
+        let result = self.send_call(from, msg, timeout).await;
         probe::call_done(call, to, &result);
         result
     }
 
-    async fn send_call(&self, msg: Envelope, timeout: Duration) -> Result<Envelope, CallError> {
+    async fn send_call(
+        &self,
+        from: Option<Pid>,
+        msg: Envelope,
+        timeout: Duration,
+    ) -> Result<Envelope, CallError> {
         self.check_size(&msg)?;
         let (reply, answer) = oneshot::channel();
-        let queued = self.shared.mailbox.try_send(Message::Call { msg, reply });
+        let queued = self
+            .shared
+            .mailbox
+            .try_send(Message::Call { msg, reply, from });
         let waiting = async {
             match queued {
                 Ok(()) => match answer.await {
@@ -594,6 +610,18 @@ impl InstanceHandle {
     /// instance has exited.
     pub(crate) fn reply_from_sender(&self, call_ref: u64, msg: Envelope) {
         let _ = self.shared.ops.send(Box::new(Op::Reply { call_ref, msg }));
+    }
+
+    /// The caller waiting on `call_ref`, asked between callbacks for one
+    /// of the instance's sender channels (`InstanceState::caller`, ROADMAP
+    /// BL2); `None` once the instance has exited.
+    pub(crate) async fn caller_of(&self, call_ref: u64) -> Option<Option<Pid>> {
+        let (reply, answer) = oneshot::channel();
+        self.shared
+            .ops
+            .send(Box::new(Op::Caller { call_ref, reply }))
+            .ok()?;
+        answer.await.ok().flatten()
     }
 
     /// Hand the instance a connection its app's listener accepted, ahead
@@ -819,6 +847,9 @@ impl InstanceTask {
                 }
                 Op::Snapshot { reply } | Op::MoveOut { reply } => {
                     let _ = reply.send(Err(SnapshotError::NotRunning));
+                }
+                Op::Caller { reply, .. } => {
+                    let _ = reply.send(None);
                 }
                 Op::Announce | Op::Connection(_) | Op::Reply { .. } => {}
             }

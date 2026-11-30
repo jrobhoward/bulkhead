@@ -291,7 +291,10 @@ pub fn egress_driver(rt: &Runtime, app: &str, code: LoadedApp) -> bulkhead_host:
             "supervision": { "intensity": 100, "backoff": { "initial_ms": 1, "max_ms": 50 } },
             "limits": { "memory_max": "256MiB" },
             "messaging_acl": { "accept_from": [driver], "may_call": [driver] },
-            "capabilities": { "bulkhead:metrics": { "prefix": "bulkhead_egress" } },
+            "capabilities": {
+                "bulkhead:metrics": { "prefix": "bulkhead_egress" },
+                "bulkhead:blobs": { "max_bytes": "1GiB" },
+            },
         }),
     );
     bulkhead_host::AppDeployment::new(manifest, code)

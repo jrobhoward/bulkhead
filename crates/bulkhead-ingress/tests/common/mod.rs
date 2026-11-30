@@ -246,7 +246,10 @@ pub async fn serve(
         "lifecycle": { "start_args": { "threads": 2, "listeners": args } },
         "supervision": { "intensity": 100, "backoff": { "initial_ms": 1, "max_ms": 50 } },
         "limits": { "memory_max": "512MiB", "message_max_bytes": "16MiB" },
-        "capabilities": { "bulkhead:metrics": { "prefix": "bulkhead_http" } },
+        "capabilities": {
+            "bulkhead:metrics": { "prefix": "bulkhead_http" },
+            "bulkhead:blobs": { "max_bytes": "1GiB" },
+        },
     });
     apps.add(AppDeployment::new(manifest(INGRESS, &spec), driver))
         .await
@@ -273,6 +276,7 @@ pub fn route(prefix: &str) -> HttpRoute {
         hash_header: None,
         max_body: 1024,
         timeout: Duration::from_secs(1),
+        blobs: false,
     }
 }
 

@@ -36,6 +36,9 @@ pub struct HttpRoute {
     pub max_body: u64,
     /// Time allowed for the reply.
     pub timeout: Duration,
+    /// Whether the app declares `bulkhead:blobs`, so a body over a
+    /// message's 16 MiB passes as a blob (ROADMAP BL2).
+    pub blobs: bool,
 }
 
 impl HttpRoute {
@@ -47,6 +50,7 @@ impl HttpRoute {
             return Vec::new();
         };
         let max_body = scope.max_body.unwrap_or(DEFAULT_MAX_BODY).bytes();
+        let blobs = manifest.spec.capabilities.blobs.is_some();
         let timeout = scope
             .timeout_ms
             .map_or(DEFAULT_TIMEOUT, Duration::from_millis);
@@ -59,6 +63,7 @@ impl HttpRoute {
                 hash_header: r.hash_header.clone(),
                 max_body,
                 timeout,
+                blobs,
             })
             .collect()
     }
@@ -191,6 +196,7 @@ fn routes_json(table: &BTreeMap<String, Vec<HttpRoute>>) -> String {
                     "hash_header": r.hash_header,
                     "max_body": r.max_body,
                     "timeout_ms": u64::try_from(r.timeout.as_millis()).unwrap_or(u64::MAX),
+                    "blobs": r.blobs,
                 })
             })
         })

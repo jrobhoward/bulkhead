@@ -1251,7 +1251,8 @@ fn app_shmem(app: &str) -> u64 {
 /// A blob between two apps under the helper (ROADMAP BL1): each app under
 /// a user of its own, the reader's descriptor working with no file
 /// permissions involved, neither able to change it once sealed, and on
-/// Linux the memory charged to the writer's cgroup, not the reader's.
+/// Linux the memory charged to the writer's cgroup, not the reader's; and
+/// a blob shared with the caller of a call (ROADMAP BL2's `ShareCaller`).
 #[tokio::test(flavor = "multi_thread")]
 async fn helper____blob____written_by_one_user_read_by_another() {
     let Some(started) = helper("helper____blob") else {
@@ -1290,6 +1291,8 @@ async fn helper____blob____written_by_one_user_read_by_another() {
     let users = (ask(&w, "ids").await, ask(&r, "ids").await);
     #[cfg(target_os = "linux")]
     let charged = (app_shmem("writer"), app_shmem("reader"));
+    let for_caller = ask(&r, "call-app writer k blob-for-caller 4096 cc").await;
+    let caller_read = ask(&r, &format!("blob-open {for_caller}")).await;
 
     assert_eq!(
         (filled.as_str(), sealed.as_str(), shared.as_str()),
@@ -1302,6 +1305,7 @@ async fn helper____blob____written_by_one_user_read_by_another() {
         "{tried}"
     );
     assert_ne!(users.0, users.1, "a user of its own each");
+    assert_eq!(caller_read, "4096 cccccccccccccccc", "{for_caller}");
     #[cfg(target_os = "linux")]
     {
         assert!(charged.0 >= size, "the writer's cgroup: {charged:?}");

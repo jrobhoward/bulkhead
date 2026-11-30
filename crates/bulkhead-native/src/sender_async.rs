@@ -234,6 +234,22 @@ impl AsyncSender {
         }
     }
 
+    /// A blob request (ROADMAP BL2), as [`Sender::blob`]: a descriptor
+    /// the answer names is taken with `app::take_fd`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Sender::blob`].
+    pub async fn blob(
+        &self,
+        request: protocol::BlobRequest,
+    ) -> Result<protocol::BlobAnswer, protocol::BlobError> {
+        match Answered(self.ask(Request::Blob(request))).await {
+            Answer::Blob(result) => result,
+            other => protocol_error(&format!("Blob answered with {other:?}")),
+        }
+    }
+
     /// The node's metrics as text (ROADMAP DA7), as
     /// [`Sender::metrics_text`].
     ///

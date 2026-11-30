@@ -14,6 +14,8 @@
 //! | `blob-try ID` | `pwrite=… ftruncate=… mmap_write=…`: each change tried on the kept descriptor (`ok` or the OS error) |
 //! | `blob-drop ID` | `ok`, the descriptor and mappings closed |
 //! | `sender-blob N TEXT` | the id of a blob made, filled and sealed from a thread of its own on a sender channel |
+//! | `blob-for-caller N TEXT` | the id of a blob made, filled, sealed and shared with the caller's app (`ShareCaller`, ROADMAP BL2), then released by this app |
+//! | `sender-blob-for-caller N TEXT` | the same from a thread of its own on a sender channel, which replies; the callback returns without one |
 //!
 //! A refused request is `err:` and the node's error.
 
@@ -121,7 +123,7 @@ fn make(
 }
 
 impl Blobs {
-    pub(crate) fn command(&mut self, ctx: &mut Ctx, verb: &str, rest: &str) -> String {
+    pub(crate) fn command(&mut self, ctx: &mut Ctx, call: u64, verb: &str, rest: &str) -> String {
         let (first, tail) = rest.split_once(' ').unwrap_or((rest, ""));
         let unit = |r: Result<BlobAnswer, BlobError>| match r {
             Ok(_) => "ok".to_string(),
@@ -217,6 +219,9 @@ impl Blobs {
                 Some(k) => try_all(&k.fd),
                 None => "err:not kept".into(),
             },
+            "blob-for-caller" => {
+                for_caller(|r| ctx.blob(r), call, first.parse().unwrap_or(0), tail)
+            }
             "blob-drop" => {
                 self.kept.remove(&id(first));
                 "ok".into()
@@ -234,6 +239,50 @@ impl Blobs {
             other => format!("err:unknown {other}"),
         }
     }
+}
+
+/// Make, fill and seal a blob, share it with the app of the caller waiting
+/// on `call` and release this app's hold: its id, or `err:`.
+fn for_caller(
+    mut blob: impl FnMut(BlobRequest) -> Result<BlobAnswer, BlobError>,
+    call: u64,
+    size: u64,
+    text: &str,
+) -> String {
+    let made = make(&mut blob, size, text);
+    let Ok(n) = made.parse::<u64>() else {
+        return made;
+    };
+    let id = BlobId(n);
+    if let Err(e) = blob(BlobRequest::ShareCaller { id, call_ref: call }) {
+        return format!("err:{e:?}");
+    }
+    match blob(BlobRequest::Release { id }) {
+        Ok(_) => n.to_string(),
+        Err(e) => format!("err:{e:?}"),
+    }
+}
+
+/// `sender-blob-for-caller`: [`for_caller`] from a thread on a sender
+/// channel, which replies to `call`; `None`, so the callback leaves the
+/// call waiting, or the error at once.
+pub(crate) fn for_caller_from_sender(
+    ctx: &mut Ctx,
+    call: u64,
+    size: &str,
+    text: &str,
+) -> Option<String> {
+    let mut sender = match ctx.sender() {
+        Ok(s) => s,
+        Err(e) => return Some(format!("err:{e:?}")),
+    };
+    let size = size.parse().unwrap_or(0);
+    let text = text.to_string();
+    std::thread::spawn(move || {
+        let id = for_caller(|r| sender.blob(r), call, size, &text);
+        sender.reply(call, crate::fixture::text(id));
+    });
+    None
 }
 
 /// Every way to change the blob behind `fd`, and what each got.
