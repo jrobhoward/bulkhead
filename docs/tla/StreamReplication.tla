@@ -777,6 +777,16 @@ LiveSpec ==
                         /\ WF_vars(\E x \in inflight : ConsumerAck(n, x))
     /\ \A c \in Chans : WF_vars(Deliver(c))
 
+\* LiveSpec without fairness for hand-offs: a recorded delivery may never
+\* be handed over, so EveryPublishSettled must fail (Str_Vac_LiveUnfair).
+LiveSpecNoHandOff ==
+    /\ Spec
+    /\ \A n \in Nodes : WF_vars(Commit(n)) /\ WF_vars(Send(n)) /\ WF_vars(Renew(n))
+                        /\ WF_vars(NoOp(n)) /\ WF_vars(Retransmit(n))
+                        /\ WF_vars(\E m \in Msgs : DeliverMsg(n, m) \/ DeadLetter(n, m))
+                        /\ WF_vars(\E x \in inflight : ConsumerAck(n, x))
+    /\ \A c \in Chans : WF_vars(Deliver(c))
+
 \* Vacuity (S44): each must be violated by its config.
 \* A message confirmed at "local" is missing from a primary that runs.
 NoLocalLoss == ~\E m \in localConf, n \in Nodes : Running(n) /\ m \notin PubsOf(log[n])

@@ -55,7 +55,9 @@ cfg Str_Design1 1 9 1 "" "$SAFETY"
 # Two messages at a limit of one: the oldest dropped, or a publish refused.
 cfg Str_Limit1 1 9 1 "MaxPubs=2 MaxStream=1 MaxDeliver=1 MaxLog=6" "$SAFETY"
 cfg Str_Discard1 1 9 1 "MaxPubs=2 MaxStream=1 MaxDeliver=1 MaxLog=6 DiscardOld=TRUE" "$SAFETY"
-# Fault classes alone, one at a time with no bound over the run.
+# Fault classes alone, one at a time with no bound over the run: by random
+# simulation (STR_SIMULATE=30), as S20's DesignSeq took 2.16 billion states
+# without a stream.
 cfg Str_CrashesSeq -1 1 0 "LanFaults=FALSE SerialFaults=FALSE WanFaults=FALSE WitnessCrashes=FALSE" "$SAFETY"
 cfg Str_LinksSeq -1 1 0 "Crashes=FALSE WitnessCrashes=FALSE" "$SAFETY"
 # The lease's rules: three link faults at once, no crashes (S20's Links3).
@@ -82,6 +84,8 @@ cfg Str_Vac_Refused 0 9 0 "MaxPubs=2 MaxStream=1 MaxDeliver=1" "INVARIANT NoRefu
 
 # Liveness under fairness, no faults: every committed message settles.
 cfg Str_Live 0 9 0 "MaxLog=8" "PROPERTY EveryPublishSettled" LiveSpec
+# The same without fairness for hand-offs: must fail.
+cfg Str_Vac_LiveUnfair 0 9 0 "MaxLog=8" "PROPERTY EveryPublishSettled" LiveSpecNoHandOff
 
 # Breadth, by random simulation: two faults, two messages.
 cfg Str_Sim2 2 2 1 "MaxPubs=2 MaxLog=10" "$SAFETY"

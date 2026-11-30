@@ -395,6 +395,9 @@ Differences:
 | `Str_Vac_DeadLetter` | none | 17,882 (stopped) | violated, as it must be |
 | `Str_Vac_Ack` | none | 1,009 (stopped) | violated, as it must be |
 | `Str_Vac_Discard`, `Str_Vac_Refused` | none, two messages at a limit of one | 94 each (stopped) | violated, as they must be |
+| `Str_Live` | none; `LiveSpec`: the primary's steps, the frames and the consumer's acks weakly fair | 1,088,292 | pass (5 min 16 s, 2 workers, depth 37): `EveryPublishSettled`, every committed message acknowledged, dead or dropped in the end |
+| `Str_Vac_LiveUnfair` | as `Str_Live`, hand-offs not fair | 1,088,292 | `EveryPublishSettled` violated, as it must be: a recorded delivery never handed over |
+| `Str_Sim2` | two at once; random simulation, 30 min, 2 workers, traces up to 400 steps | 59,089,915 states in 6,561,362 traces | no violation; traces are short (mean 7 steps, sd 8), so this samples shallow states more than deep ones |
 
 `DeliverCommitted` and `DeliverWhileRunning` each matter only for attempts counted in memory: with `DurableDelivery` a message is handed over once its delivery entry, after its publish, commits, and only a primary that runs commits. Without either rule, `DurableDelivery` alone held through 39 million and 41 million distinct states before those runs were stopped.
 
