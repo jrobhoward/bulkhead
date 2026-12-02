@@ -21,7 +21,7 @@ serde_json = { workspace = true }
 
 # The sandbox, which is Linux only.
 [target.'cfg(target_os = "linux")'.dependencies]
-landlock = "0.4.7"
+landlock = "0.4.8"
 seccompiler = { workspace = true }
 libc = "0.2"
 

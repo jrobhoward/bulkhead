@@ -80,11 +80,11 @@ ciborium = "0.2"
 # The same line as ciborium: its low-level decoder, for reading one field of
 # a CBOR map without decoding the rest (hash routing).
 ciborium-ll = "0.2"
-redb = "4"
+redb = "5"
 # Memory buckets: a concurrent B+-tree with lock-free reads, whose entries
 # swap their values in place (spike S26).
 arc-swap = "1.9"
-scc = "3.8"
+scc = "3.9"
 hyper = { version = "1", features = ["http1", "http2", "server", "client"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12"] }
@@ -109,7 +109,7 @@ deadpool = { version = "0.13", default-features = false, features = ["managed", 
 futures-util = { version = "0.3", default-features = false }
 # MIT OR Apache-2.0. The resolver driver's DNS (ROADMAP DA9), never the node's:
 # over TCP streams the node opens, configuration given as text.
-hickory-resolver = { version = "0.26.3", default-features = false, features = ["tokio", "system-config"] }
+hickory-resolver = { version = "0.26.4", default-features = false, features = ["tokio", "system-config"] }
 # MIT OR Apache-2.0. The I/O traits hickory's streams implement.
 futures-io = "0.3"
 tokio-postgres-rustls = { version = "0.14", default-features = false }
@@ -120,7 +120,7 @@ bytes = "1"
 clap = { version = "4", features = ["derive", "env"] }
 rustyline = { version = "19", default-features = false, features = ["with-file-history"] }
 anyhow = "1"
-syn = { version = "2", features = ["full"] }
+syn = { version = "3", features = ["full"] }
 quote = "1"
 proc-macro2 = "1"
 semver = { version = "1", features = ["serde"] }
@@ -156,7 +156,7 @@ minisign = "0.10"
 # Test-only
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std", "fmt", "env-filter", "ansi", "json"] }
 proptest = "1"
-rstest = "0.28"
+rstest = "0.29"
 # Safe system calls: limits and the parent-death signal before an app's exec,
 # the rings' memory and pipes, the serial tty; each crate adds the features it
 # uses.
@@ -168,7 +168,7 @@ libc = "0.2"
 # the privileged helper's own (bulkhead-priv).
 seccompiler = "0.5"
 tempfile = "3"
-wat = "1.259"
+wat = "1.264"
 # Same major as rustbridge-bundle's, so tests add no second copy.
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
