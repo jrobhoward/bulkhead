@@ -8,6 +8,13 @@ All notable changes are recorded here. The format follows
 
 ### Changed
 
+- redb 5 (disk buckets and the replicated log). The file format Bulkhead
+  uses is unchanged: a node's existing `kv/` file opens as it is, and the
+  build before, on redb 4, still opens and writes a file redb 5 has written
+  to, compaction included (OPERATIONS.md). redb 5's new encoding of
+  `Option` strings and booleans does not apply: Bulkhead's tables hold only
+  strings, bytes and integers. Also syn 3 (the SDK's macros), rstest 0.29,
+  scc 3.9, hickory-resolver 0.26.4, landlock 0.4.8 and wat 1.264.
 - The node keeps freed memory too (ROADMAP PF1b): `bulkhead node` sets
   glibc's mmap threshold to 4 MiB and its trim threshold to 8 MiB at start,
   so its resident memory stays nearer its peak use and a 1 MiB body

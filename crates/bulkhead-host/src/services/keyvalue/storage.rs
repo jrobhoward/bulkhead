@@ -193,9 +193,7 @@ fn scan_table<T: ReadableTable<&'static str, &'static [u8]>>(
     limit: usize,
     max_bytes: u64,
 ) -> Result<RangePage, String> {
-    let range = table
-        .range::<&str>(str_bounds(bounds))
-        .map_err(|e| e.to_string())?;
+    let range = table.range(str_bounds(bounds)).map_err(|e| e.to_string())?;
     let owned = |entry: Result<_, redb::StorageError>| {
         let (k, v): (redb::AccessGuard<&str>, redb::AccessGuard<&[u8]>) =
             entry.map_err(|e| e.to_string())?;
